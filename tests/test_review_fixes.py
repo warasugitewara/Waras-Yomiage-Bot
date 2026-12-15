@@ -7,9 +7,11 @@ from typing import TYPE_CHECKING, cast
 
 import discord
 import pytest
+from discord.ext import commands
 
 import cogs.tts as tts_mod
 import discord_helpers
+import speakers
 from cogs.dictionary import Dictionary
 from cogs.owner import Owner
 from cogs.server_settings import ServerSettings
@@ -110,9 +112,9 @@ def test_bot_disables_all_mentions() -> None:
 
 
 def test_credit_overrides() -> None:
-    assert tts_mod.credit_for("ずんだもん") == "VOICEVOX:ずんだもん"
-    assert tts_mod.credit_for("もち子さん") == "VOICEVOX:もち子(cv 明日葉よもぎ)"
-    assert tts_mod.credit_for("里石ユカ") == "VOICEVOX:里石ユカ（つぼみ）"
+    assert speakers.credit_for("ずんだもん") == "VOICEVOX:ずんだもん"
+    assert speakers.credit_for("もち子さん") == "VOICEVOX:もち子(cv 明日葉よもぎ)"
+    assert speakers.credit_for("里石ユカ") == "VOICEVOX:里石ユカ（つぼみ）"
 
 
 # ---- L-4: サーバーから退出したらデータを削除する
@@ -329,16 +331,16 @@ async def test_credits_in_use_and_allowed_speakers(monkeypatch: pytest.MonkeyPat
     )
     cog = tts_mod.TTS(cast(YomiageBot, bot))
     cog._config = load_config({"ALLOWED_SPEAKERS": "3,20"})
-    cog._speakers_cache = [
+    cog.speakers.set_speakers([
         {"name": "ずんだもん", "styles": [{"id": 3, "name": "ノーマル"}]},
         {"name": "もち子さん", "styles": [{"id": 20, "name": "ノーマル"}]},
         {"name": "No.7", "styles": [{"id": 29, "name": "ノーマル"}]},
-    ]
-    cog._speaker_id_map = {3: ("ずんだもん", "ノーマル"), 20: ("もち子さん", "ノーマル"), 29: ("No.7", "ノーマル")}
+    ])
 
     # 許可されていない No.7 はクレジットにも選択肢にも出ない
     assert await cog.credits_in_use() == ["VOICEVOX:ずんだもん", "VOICEVOX:もち子(cv 明日葉よもぎ)"]
-    assert await cog._get_valid_speaker_ids() == {3, 20}
+    assert await cog.speakers.valid_ids() == {3, 20}
+    assert cog.speakers.listing() == ["**ずんだもん**\n　ノーマル: `3`", "**もち子さん**\n　ノーマル: `20`"]
     # 許可外の ID を設定済みのユーザーはデフォルトで読み上げる
     assert cog._effective_speaker(2) == cog.default_speaker
     assert cog._effective_speaker(1) == 20
@@ -392,6 +394,9 @@ class _FakeCtx:
 
     async def send(self, msg: str, **_kwargs: object) -> None:
         self.sent.append(msg)
+
+    async def defer(self, **_kwargs: object) -> None:
+        pass
 
 
 async def test_autojoin_add_rejects_channel_invisible_to_author(
@@ -524,12 +529,11 @@ async def test_myvoice_set_respects_allowed_speakers_when_engine_down() -> None:
     async def engine_down() -> bool:
         return False
 
-    cog._ensure_speakers_cache = engine_down  # type: ignore[method-assign]
-    ctx = _FakeCtx(SimpleNamespace(id=1), _member(1))
-    ctx.user = ctx.author  # type: ignore[attr-defined]  # commands.Context ではないため Interaction 側の属性で引かれる
-    await cog._myvoice_set(ctx, 29)
-    assert saved == {} and "存在しません" in ctx.sent[0]
-    await cog._myvoice_set(ctx, 3)
+    cog.speakers.ensure_loaded = engine_down  # type: ignore[method-assign]
+    ctx = cast(commands.Context, _FakeCtx(SimpleNamespace(id=1), _member(1)))
+    await cog._set_voice(ctx, 29)
+    assert saved == {} and "存在しません" in cast(_FakeCtx, ctx).sent[0]
+    await cog._set_voice(ctx, 3)
     assert saved == {1: 3}
     await cog.cog_unload()
 
@@ -546,11 +550,14 @@ async def test_myvoice_info_shows_effective_voice() -> None:
     )
     cog = tts_mod.TTS(cast(YomiageBot, bot))
     cog._config = load_config({"ALLOWED_SPEAKERS": "3"})
-    cog._speakers_cache = []
-    cog._speaker_id_map = {3: ("ずんだもん", "ノーマル"), 29: ("No.7", "ノーマル")}
+    cog.speakers.set_speakers([
+        {"name": "ずんだもん", "styles": [{"id": 3, "name": "ノーマル"}]},
+        {"name": "No.7", "styles": [{"id": 29, "name": "ノーマル"}]},
+    ])
     ctx = _FakeCtx(SimpleNamespace(id=1), _member(1))
-    ctx.user = ctx.author  # type: ignore[attr-defined]  # commands.Context ではないため Interaction 側の属性で引かれる
-    await cog._myvoice_info(ctx)
+    # Cog を bot に登録していないため、コマンドの本体を直接呼ぶ
+    info = cast(Callable[..., Awaitable[None]], tts_mod.TTS.myvoice_info_prefix.callback)
+    await info(cog, ctx)
     assert "ずんだもん / ノーマル" in ctx.sent[0] and "VOICEVOX:ずんだもん" in ctx.sent[0]
     assert "No.7" not in ctx.sent[0] and "`29`" in ctx.sent[0]
     await cog.cog_unload()
