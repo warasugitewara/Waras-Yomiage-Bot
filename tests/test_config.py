@@ -63,3 +63,9 @@ def test_allowed_speakers() -> None:
         load_config({"ALLOWED_SPEAKERS": "3,abc"})
     with pytest.raises(ConfigError, match="DEFAULT_SPEAKER"):
         load_config({"ALLOWED_SPEAKERS": "46"})  # デフォルトの 3 が含まれない
+
+
+def test_id_lists_with_only_separators_are_empty() -> None:
+    c = load_config({"ALLOWED_SPEAKERS": " , ", "OWNER_IDS": ","})
+    assert c.allowed_speakers is None
+    assert c.owner_ids == frozenset()

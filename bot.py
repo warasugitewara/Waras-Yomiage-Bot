@@ -13,6 +13,33 @@ load_dotenv()
 # 権限名 → 表示名（案内メッセージ用）
 _PERMISSION_LABELS = {"manage_guild": "サーバー管理"}
 
+# 読み込む Cog（cogs.health は HEALTH_ENABLED=true のときだけ追加で読み込む）
+_EXTENSIONS = ("cogs.tts", "cogs.dictionary", "cogs.server_settings", "cogs.utility", "cogs.owner")
+
+# ユーザーの操作ミス・権限不足など、Webhook に通知せずユーザーへの案内だけで済ませるエラー
+# prefix / hybrid コマンド用
+_PREFIX_USER_ERRORS = (
+    commands.CommandNotFound,
+    commands.CheckFailure,
+    commands.MissingRequiredArgument,
+    commands.MissingRequiredAttachment,
+    commands.BadArgument,
+    commands.DisabledCommand,
+    commands.NoPrivateMessage,
+    commands.MissingPermissions,
+    # hybrid コマンドのスラッシュ実行では、Cog の interaction_check が投げる
+    # app_commands.NoPrivateMessage などが HybridCommandError に包まれてここへ届く
+    app_commands.CheckFailure,
+)
+# スラッシュ専用コマンド（app_commands）用
+_APP_USER_ERRORS = (
+    app_commands.CommandNotFound,
+    app_commands.CheckFailure,
+    app_commands.MissingPermissions,
+    app_commands.NoPrivateMessage,
+    app_commands.CommandOnCooldown,
+)
+
 
 def _user_error_message(error: Exception) -> str | None:
     """ユーザーへ案内すべき操作エラーなら表示用メッセージを返す"""
@@ -73,14 +100,12 @@ class YomiageBot(commands.Bot):
 
     async def setup_hook(self):
         # Cog 読み込み
+        extensions: list[str] = list(_EXTENSIONS)
+        if get_config().health_enabled:
+            extensions.append("cogs.health")
         try:
-            await self.load_extension("cogs.tts")
-            await self.load_extension("cogs.dictionary")
-            await self.load_extension("cogs.server_settings")
-            await self.load_extension("cogs.utility")
-            await self.load_extension("cogs.owner")
-            if get_config().health_enabled:
-                await self.load_extension("cogs.health")
+            for name in extensions:
+                await self.load_extension(name)
         except Exception as e:
             await self.webhook.send("error", "Cog 読み込み失敗", exc=e)
             raise
@@ -110,16 +135,9 @@ class YomiageBot(commands.Bot):
         print(f"[Bot] ログイン: {self.user} (ID: {self.user.id if self.user else '-'})")
         print(f"[Bot] プレフィックス: {PREFIX}")
 
-        _status_map = {
-            "online":    discord.Status.online,
-            "idle":      discord.Status.idle,
-            "dnd":       discord.Status.dnd,
-            "invisible": discord.Status.invisible,
-        }
-        status = _status_map[get_config().bot_status]
-
+        # BOT_STATUS は config で online / idle / dnd / invisible のいずれかに検証済み
         await self.change_presence(
-            status=status,
+            status=discord.Status(get_config().bot_status),
             activity=discord.Activity(
                 type=discord.ActivityType.listening,
                 name=f"{PREFIX}join | /join",
@@ -151,20 +169,7 @@ class YomiageBot(commands.Bot):
         """prefix コマンドエラーを通知する（ユーザー操作ミス系は除外）"""
         # CommandInvokeError は original を unwrap して実際の例外を取得
         original = getattr(error, "original", error)
-        _ignored = (
-            commands.CommandNotFound,
-            commands.CheckFailure,
-            commands.MissingRequiredArgument,
-            commands.MissingRequiredAttachment,
-            commands.BadArgument,
-            commands.DisabledCommand,
-            commands.NoPrivateMessage,
-            commands.MissingPermissions,
-            # hybrid コマンドのスラッシュ実行では、Cog の interaction_check が投げる
-            # app_commands.NoPrivateMessage などが HybridCommandError に包まれてここへ届く
-            app_commands.CheckFailure,
-        )
-        if isinstance(original, _ignored):
+        if isinstance(original, _PREFIX_USER_ERRORS):
             msg = _user_error_message(original)
             if msg:
                 try:
@@ -191,14 +196,7 @@ class YomiageBot(commands.Bot):
     ):
         """スラッシュコマンドエラーを通知する（ユーザー操作ミス系は除外）"""
         original = getattr(error, "original", error)
-        _ignored = (
-            app_commands.CommandNotFound,
-            app_commands.CheckFailure,
-            app_commands.MissingPermissions,
-            app_commands.NoPrivateMessage,
-            app_commands.CommandOnCooldown,
-        )
-        if isinstance(original, _ignored):
+        if isinstance(original, _APP_USER_ERRORS):
             msg = _user_error_message(original)
             if msg:
                 try:

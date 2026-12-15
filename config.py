@@ -85,8 +85,9 @@ def _bool(env: Mapping[str, str], name: str) -> bool:
     raise ConfigError(f"{name} は true / false で指定してください（現在: {raw!r}）")
 
 
-def _owner_ids(env: Mapping[str, str]) -> frozenset[int]:
-    raw = _get(env, "OWNER_IDS")
+def _id_set(env: Mapping[str, str], name: str, label: str) -> frozenset[int]:
+    """カンマ区切りの ID 一覧（未設定・空なら空集合）。label はエラーメッセージ用の ID の種類"""
+    raw = _get(env, name)
     if raw is None:
         return frozenset()
     ids: set[int] = set()
@@ -95,24 +96,9 @@ def _owner_ids(env: Mapping[str, str]) -> frozenset[int]:
         if not part:
             continue
         if not part.isdigit():
-            raise ConfigError(f"OWNER_IDS はユーザーIDをカンマ区切りで指定してください（不正な値: {part!r}）")
+            raise ConfigError(f"{name} は{label}をカンマ区切りで指定してください（不正な値: {part!r}）")
         ids.add(int(part))
     return frozenset(ids)
-
-
-def _allowed_speakers(env: Mapping[str, str]) -> frozenset[int] | None:
-    raw = _get(env, "ALLOWED_SPEAKERS")
-    if raw is None:
-        return None
-    ids: set[int] = set()
-    for part in raw.split(","):
-        part = part.strip()
-        if not part:
-            continue
-        if not part.isdigit():
-            raise ConfigError(f"ALLOWED_SPEAKERS はスピーカーIDをカンマ区切りで指定してください（不正な値: {part!r}）")
-        ids.add(int(part))
-    return frozenset(ids) if ids else None
 
 
 def _guild_id(env: Mapping[str, str]) -> int | None:
@@ -134,7 +120,8 @@ def _bot_status(env: Mapping[str, str]) -> str:
 def load_config(env: Mapping[str, str] | None = None) -> Config:
     """環境変数から設定を読み込んで検証する。不正な値があれば ConfigError"""
     env = os.environ if env is None else env
-    allowed_speakers = _allowed_speakers(env)
+    # 未設定（空集合）は「制限なし」を表す None にする
+    allowed_speakers = _id_set(env, "ALLOWED_SPEAKERS", "スピーカーID") or None
     default_speaker = _int(env, "DEFAULT_SPEAKER", 3, minimum=0)
     if allowed_speakers is not None and default_speaker not in allowed_speakers:
         raise ConfigError(
@@ -149,7 +136,7 @@ def load_config(env: Mapping[str, str] | None = None) -> Config:
         default_speed=_float(env, "DEFAULT_SPEED", 1.0, minimum=0.5, maximum=2.0),
         max_text_length=_int(env, "MAX_TEXT_LENGTH", 100, minimum=1, maximum=2000),
         guild_id=_guild_id(env),
-        owner_ids=_owner_ids(env),
+        owner_ids=_id_set(env, "OWNER_IDS", "ユーザーID"),
         bot_status=_bot_status(env),
         health_enabled=_bool(env, "HEALTH_ENABLED"),
         error_webhook_url=_get(env, "ERROR_WEBHOOK_URL"),

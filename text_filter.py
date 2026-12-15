@@ -10,7 +10,7 @@ from config import get_config
 _URL_RE = re.compile(r"https?://\S+")
 
 # URL サービス分類テーブル（マッチ順に評価）
-_URL_LABELS: list[tuple[re.Pattern, str]] = [
+_BUILTIN_URL_LABELS: list[tuple[re.Pattern, str]] = [
     (re.compile(r"https?://(?:www\.)?github\.com/",         re.IGNORECASE), "GitHubリンク"),
     (re.compile(r"https?://(?:www\.)?youtu(?:\.be|be\.com)/", re.IGNORECASE), "YouTubeリンク"),
     (re.compile(r"https?://(?:www\.)?(?:twitter|x)\.com/", re.IGNORECASE), "Twitterリンク"),
@@ -40,7 +40,7 @@ def _parse_custom_url_labels(raw: str) -> list[tuple[re.Pattern, str]]:
 
 
 # 運用者ごとの URL ラベル（.env の CUSTOM_URL_LABELS）を組み込みより先に評価する
-_URL_LABELS[:0] = _parse_custom_url_labels(get_config().custom_url_labels)
+_URL_LABELS = _parse_custom_url_labels(get_config().custom_url_labels) + _BUILTIN_URL_LABELS
 
 
 def _classify_url(m: re.Match) -> str:
