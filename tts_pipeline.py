@@ -100,7 +100,14 @@ async def wav_to_pcm(wav_bytes: bytes) -> bytes:
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
     )
-    pcm, stderr = await proc.communicate(wav_bytes)
+    try:
+        pcm, stderr = await proc.communicate(wav_bytes)
+    except BaseException:
+        # キャンセル（/leave・終了時）で ffmpeg を置き去りにしない
+        if proc.returncode is None:
+            proc.kill()
+            await asyncio.shield(proc.wait())
+        raise
     if proc.returncode != 0 or not pcm:
         detail = stderr.decode("utf-8", errors="replace").strip() or "出力が空です"
         raise RuntimeError(f"ffmpeg 変換に失敗しました（code={proc.returncode}）: {detail}")

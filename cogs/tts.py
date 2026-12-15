@@ -10,34 +10,20 @@ from discord.ext import commands
 
 from channel_store import ChannelStore
 from config import get_config
-from discord_helpers import GuildOnlyCog, send_chunks, send_group_usage, send_response
+from discord_helpers import GuildOnlyCog, send_chunks, send_group_usage
 from discord_helpers import listen_permission_error as _listen_permission_error
 from discord_helpers import require_guild as _require_guild
 from discord_helpers import voice_client_of as _voice_client
+from speakers import SpeakerCatalog
 from text_filter import filter_message
 from tts_pipeline import PlaybackManager, SpeechSynthesizer, TTSItem
-from voicevox import VoicevoxClient, VoicevoxError
+from voicevox import VoicevoxClient
 
 if TYPE_CHECKING:
     from bot import YomiageBot
 
 # 名前読み上げ時の名前の最大文字数（長い表示名で本文が埋もれないように）
 _NAME_MAX_LEN = 20
-
-# キャラクター名だけでは足りない、規約で指定されたクレジット表記
-# 出典: https://github.com/VOICEVOX/voicevox_blog/tree/main/src/assets/library-term-intro-markdowns （2026-10-02 確認）
-_CREDIT_OVERRIDES = {
-    "もち子さん": "VOICEVOX:もち子(cv 明日葉よもぎ)",
-    "Voidoll": "VOICEVOX:Voidoll(CV:丹下桜)",
-    "ユーレイちゃん": "VOICEVOX:ユーレイちゃん(CV:神崎零)",
-    "里石ユカ": "VOICEVOX:里石ユカ（つぼみ）",
-}
-
-
-def credit_for(character: str) -> str:
-    """キャラクター名から VOICEVOX のクレジット表記を返す"""
-    return _CREDIT_OVERRIDES.get(character, f"VOICEVOX:{character}")
-
 
 class _TrackedVoiceClient(discord.VoiceClient):
     """接続を最終的に片付けたとき（cleanup）だけ on_cleanup を呼ぶ VoiceClient。
@@ -101,10 +87,9 @@ class TTS(GuildOnlyCog):
         # guild_id → 直前に読み上げたメッセージの発言者ID（連続投稿時は名前を省略する）
         self._last_author: dict[int, int] = {}
 
-        # スピーカー一覧キャッシュ（初回fetch後に永続。reload_speakersでリセット）
-        self._speakers_cache: list[dict] | None = None
-        self._speaker_id_map: dict[int, tuple[str, str]] | None = None  # id → (char, style)
-        self._speakers_lock = asyncio.Lock()
+        # スピーカー一覧キャッシュ（初回取得後に保持。/reload_speakers で取り直す）
+        # 許可判定は self._config を都度参照する（テストで設定を差し替えられるように）
+        self.speakers = SpeakerCatalog(self.voicevox, lambda sid: self._config.is_speaker_allowed(sid))
 
         # ウォームアップ Task の参照（GC による途中消失を防ぎ、unload 時にキャンセルする）
         self._warmup_task: asyncio.Task[None] | None = None
@@ -162,7 +147,7 @@ class TTS(GuildOnlyCog):
         return self._speed.get(guild_id, self.default_speed)
 
     def _reset_guild_session(self, guild_id: int):
-        """VC から退出したときの後片付け（読み上げチャンネル・速度・ワーカーをリセット）"""
+        """VC から退出したとき・サーバーから退出したときの後片付け（読み上げチャンネル・速度・ワーカーをリセット）"""
         self._cancel_auto_leave(guild_id)
         self.channel_store.clear(guild_id)
         self._speed.pop(guild_id, None)
@@ -238,46 +223,13 @@ class TTS(GuildOnlyCog):
         self.playback.ensure_workers(guild_id)
         return vc, True
 
+    def _enqueue(self, guild_id: int, text: str, speaker_id: int):
+        """読み上げをキューに積む（満杯なら最古を捨てる）。速度はこの時点のサーバー設定で決める"""
+        self.playback.enqueue(guild_id, TTSItem(text=text, speaker_id=speaker_id, speed=self._guild_speed(guild_id)))
+
     def _enqueue_announce(self, guild_id: int, text: str):
-        """システムアナウンスをデフォルトスピーカーでキューに積む（満杯なら最古を捨てる）"""
-        item = TTSItem(
-            text=text,
-            speaker_id=self.default_speaker,
-            speed=self._guild_speed(guild_id),
-        )
-        self.playback.enqueue(guild_id, item)
-
-    async def _ensure_speakers_cache(self) -> bool:
-        """スピーカーキャッシュを初回のみフェッチする。成功で True、失敗で False"""
-        if self._speakers_cache is not None:
-            return True
-        async with self._speakers_lock:
-            if self._speakers_cache is not None:
-                return True
-            try:
-                speakers = await self.voicevox.get_speakers()
-                self._speakers_cache = speakers
-                self._speaker_id_map = {
-                    style["id"]: (sp["name"], style["name"])
-                    for sp in speakers
-                    for style in sp["styles"]
-                }
-                return True
-            except VoicevoxError:
-                return False
-
-    async def _get_valid_speaker_ids(self) -> set[int] | None:
-        """有効な speaker_id セットを返す（キャッシュ利用）。失敗時は None"""
-        if not await self._ensure_speakers_cache() or self._speaker_id_map is None:
-            return None
-        return {sid for sid in self._speaker_id_map if self._config.is_speaker_allowed(sid)}
-
-    async def _resolve_speaker_name(self, speaker_id: int) -> str | None:
-        """speaker_id から「キャラ名 / スタイル名」の文字列を返す（キャッシュ利用）"""
-        if not await self._ensure_speakers_cache() or self._speaker_id_map is None:
-            return None
-        entry = self._speaker_id_map.get(speaker_id)
-        return f"{entry[0]} / {entry[1]}" if entry else None
+        """システムアナウンス（入退室など）をデフォルトスピーカーで積む"""
+        self._enqueue(guild_id, text, self.default_speaker)
 
     def _effective_speaker(self, user_id: int) -> int:
         """ユーザーのボイス設定を返す。運用者が ALLOWED_SPEAKERS で外した ID ならデフォルトに戻す"""
@@ -286,22 +238,7 @@ class TTS(GuildOnlyCog):
 
     async def credits_in_use(self) -> list[str] | None:
         """デフォルトと、ユーザーが設定中のボイスのクレジット表記一覧（/about 用）。ENGINE に接続できなければ None"""
-        if not await self._ensure_speakers_cache() or self._speaker_id_map is None:
-            return None
-        speaker_ids = {self.default_speaker, *self.user_voice.export_all().values()}
-        characters = {
-            self._speaker_id_map[sid][0]
-            for sid in speaker_ids
-            if sid in self._speaker_id_map and self._config.is_speaker_allowed(sid)
-        }
-        return sorted(credit_for(c) for c in characters)
-
-    async def _resolve_credit(self, speaker_id: int) -> str | None:
-        """speaker_id から VOICEVOX のクレジット表記（例: VOICEVOX:ずんだもん）を返す"""
-        if not await self._ensure_speakers_cache() or self._speaker_id_map is None:
-            return None
-        entry = self._speaker_id_map.get(speaker_id)
-        return credit_for(entry[0]) if entry else None
+        return await self.speakers.credits({self.default_speaker, *self.user_voice.export_all().values()})
 
     # ------------------------------------------------------------------ #
     # Basic commands
@@ -327,8 +264,17 @@ class TTS(GuildOnlyCog):
         except discord.ClientException as e:
             await ctx.send(f"⚠️ VC への接続に失敗しました: {e}")
             return
+        except TimeoutError:
+            # TimeoutError は文言が空のため、汎用メッセージだと理由が伝わらない
+            await ctx.send("⚠️ VC への接続がタイムアウトしました。しばらくしてからもう一度お試しください。")
+            return
         except Exception as e:
+            print(f"[JOIN ERROR] {e!r}")
             await ctx.send(f"⚠️ 予期しないエラーが発生しました: {e}")
+            await self.bot.webhook.send(
+                "error", "VC 参加エラー", exc=e,
+                context={"guild_id": str(guild.id), "channel_id": str(voice_channel.id)},
+            )
             return
 
         self.channel_store.add(guild.id, ctx.channel.id)
@@ -387,107 +333,66 @@ class TTS(GuildOnlyCog):
     async def myvoice_group(self, ctx: commands.Context):
         await send_group_usage(ctx)
 
-    # --- set ---
-
     @myvoice_group.command(name="set", description="自分の読み上げボイスを設定します")
     @app_commands.describe(speaker_id="VOICEVOX のスピーカーID（/myvoice list で確認）")
     async def myvoice_set_prefix(self, ctx: commands.Context, speaker_id: int):
         await ctx.defer()
-        await self._myvoice_set(ctx, speaker_id)
-
-    async def _myvoice_set(self, ctx_or_inter, speaker_id: int):
-        valid_ids = await self._get_valid_speaker_ids()
-        # ENGINE に接続できず ID の実在を確認できないときも、ALLOWED_SPEAKERS の制限は守る
-        if not self._config.is_speaker_allowed(speaker_id) or (valid_ids is not None and speaker_id not in valid_ids):
-            await send_response(
-                ctx_or_inter,
-                f"⚠️ ID `{speaker_id}` は存在しません。`/myvoice list` で有効なIDを確認してください。",
-                ephemeral=True,
-            )
-            return
-        user_id = (
-            ctx_or_inter.author.id
-            if isinstance(ctx_or_inter, commands.Context)
-            else ctx_or_inter.user.id
-        )
-        self.user_voice.set(user_id, speaker_id)
-        msg = f"🎤 あなたのボイスを ID `{speaker_id}` に設定しました。"
-        credit = await self._resolve_credit(speaker_id)
-        if credit:
-            msg += f"\n📜 クレジット: `{credit}`（キャラクターの利用規約に従ってご利用ください）"
-        await send_response(ctx_or_inter, msg)
-
-    # --- reset ---
-
-    @myvoice_group.command(name="reset", description="自分のボイス設定をデフォルト（ずんだもん ノーマル）に戻します")
-    async def myvoice_reset_prefix(self, ctx: commands.Context):
-        await ctx.defer()
-        await self._myvoice_reset(ctx)
-
-    async def _myvoice_reset(self, ctx_or_inter):
-        user_id = (
-            ctx_or_inter.author.id
-            if isinstance(ctx_or_inter, commands.Context)
-            else ctx_or_inter.user.id
-        )
-        self.user_voice.reset(user_id)
-        await send_response(ctx_or_inter, f"🔄 ボイスをデフォルト（ID `{self.default_speaker}`）にリセットしました。")
-
-    # --- info ---
-
-    @myvoice_group.command(name="info", description="現在の自分のボイス設定を表示します")
-    async def myvoice_info_prefix(self, ctx: commands.Context):
-        await ctx.defer(ephemeral=True)
-        await self._myvoice_info(ctx)
-
-    async def _myvoice_info(self, ctx_or_inter):
-        user_id = (
-            ctx_or_inter.author.id
-            if isinstance(ctx_or_inter, commands.Context)
-            else ctx_or_inter.user.id
-        )
-        # 実際に読み上げに使うボイス（と、そのクレジット）を表示する
-        stored_id = self.user_voice.get(user_id)
-        speaker_id = self._effective_speaker(user_id)
-        name = await self._resolve_speaker_name(speaker_id)
-        label = f"`{name}`" if name else f"ID `{speaker_id}`"
-        msg = f"🎤 現在のボイス: {label} (ID: `{speaker_id}`)"
-        if speaker_id != stored_id:
-            msg += f"\n⚠️ 設定中の ID `{stored_id}` はこのBotでは使用できないため、デフォルトのボイスで読み上げています。"
-        credit = await self._resolve_credit(speaker_id)
-        if credit:
-            msg += f"\n📜 クレジット: `{credit}`"
-        await send_response(ctx_or_inter, msg, ephemeral=True)
-
-    # --- list ---
-
-    @myvoice_group.command(name="list", description="利用可能なスピーカー一覧を表示します")
-    async def myvoice_list_prefix(self, ctx: commands.Context):
-        await ctx.defer(ephemeral=True)
-        await self._myvoice_list(ctx)
-
-    async def _myvoice_list(self, ctx_or_inter):
-        if not await self._ensure_speakers_cache():
-            await send_response(ctx_or_inter, "⚠️ VOICEVOX に接続できません。", ephemeral=True)
-            return
-
-        lines = ["🎤 **利用可能なスピーカー一覧**\n"]
-        for sp in self._speakers_cache or []:
-            if not any(self._config.is_speaker_allowed(s["id"]) for s in sp["styles"]):
-                continue
-            styles = " | ".join(
-                f"{s['name']}: `{s['id']}`" for s in sp["styles"] if self._config.is_speaker_allowed(s["id"])
-            )
-            lines.append(f"**{sp['name']}**\n　{styles}")
-
-        await send_chunks(ctx_or_inter, "\n".join(lines), ephemeral=True)
+        await self._set_voice(ctx, speaker_id)
 
     # /voice を /myvoice set のエイリアスとして残す
     @commands.hybrid_command(name="voice", description="自分の読み上げボイスを設定します（/myvoice set と同じ）")
     @app_commands.describe(speaker_id="VOICEVOX のスピーカーID（/myvoice list で確認）")
     async def voice(self, ctx: commands.Context, speaker_id: int):
         await ctx.defer()
-        await self._myvoice_set(ctx, speaker_id)
+        await self._set_voice(ctx, speaker_id)
+
+    async def _set_voice(self, ctx: commands.Context, speaker_id: int):
+        """/myvoice set と /voice の本体"""
+        valid_ids = await self.speakers.valid_ids()
+        # ENGINE に接続できず ID の実在を確認できないときも、ALLOWED_SPEAKERS の制限は守る
+        if not self._config.is_speaker_allowed(speaker_id) or (valid_ids is not None and speaker_id not in valid_ids):
+            await ctx.send(
+                f"⚠️ ID `{speaker_id}` は存在しません。`/myvoice list` で有効なIDを確認してください。",
+                ephemeral=True,
+            )
+            return
+        self.user_voice.set(ctx.author.id, speaker_id)
+        msg = f"🎤 あなたのボイスを ID `{speaker_id}` に設定しました。"
+        credit = await self.speakers.credit(speaker_id)
+        if credit:
+            msg += f"\n📜 クレジット: `{credit}`（キャラクターの利用規約に従ってご利用ください）"
+        await ctx.send(msg)
+
+    @myvoice_group.command(name="reset", description="自分のボイス設定をデフォルト（ずんだもん ノーマル）に戻します")
+    async def myvoice_reset_prefix(self, ctx: commands.Context):
+        await ctx.defer()
+        self.user_voice.reset(ctx.author.id)
+        await ctx.send(f"🔄 ボイスをデフォルト（ID `{self.default_speaker}`）にリセットしました。")
+
+    @myvoice_group.command(name="info", description="現在の自分のボイス設定を表示します")
+    async def myvoice_info_prefix(self, ctx: commands.Context):
+        await ctx.defer(ephemeral=True)
+        # 実際に読み上げに使うボイス（と、そのクレジット）を表示する
+        stored_id = self.user_voice.get(ctx.author.id)
+        speaker_id = self._effective_speaker(ctx.author.id)
+        name = await self.speakers.display_name(speaker_id)
+        label = f"`{name}`" if name else f"ID `{speaker_id}`"
+        msg = f"🎤 現在のボイス: {label} (ID: `{speaker_id}`)"
+        if speaker_id != stored_id:
+            msg += f"\n⚠️ 設定中の ID `{stored_id}` はこのBotでは使用できないため、デフォルトのボイスで読み上げています。"
+        credit = await self.speakers.credit(speaker_id)
+        if credit:
+            msg += f"\n📜 クレジット: `{credit}`"
+        await ctx.send(msg, ephemeral=True)
+
+    @myvoice_group.command(name="list", description="利用可能なスピーカー一覧を表示します")
+    async def myvoice_list_prefix(self, ctx: commands.Context):
+        await ctx.defer(ephemeral=True)
+        if not await self.speakers.ensure_loaded():
+            await ctx.send("⚠️ VOICEVOX に接続できません。", ephemeral=True)
+            return
+        lines = ["🎤 **利用可能なスピーカー一覧**\n", *self.speakers.listing()]
+        await send_chunks(ctx, "\n".join(lines), ephemeral=True)
 
     # ------------------------------------------------------------------ #
     # listen サブコマンドグループ
@@ -500,48 +405,33 @@ class TTS(GuildOnlyCog):
     @listen_group.command(name="add", description="読み上げ対象チャンネルを追加します")
     @app_commands.describe(channel="追加するテキストチャンネル（省略時は現在のチャンネル）")
     async def listen_add_prefix(self, ctx: commands.Context, channel: discord.TextChannel | None = None):
-        await self._listen_add(ctx, channel or ctx.channel)
-
-    async def _listen_add(self, ctx_or_inter, channel: discord.abc.Snowflake | None):
-        if channel is None:
-            await send_response(ctx_or_inter, "⚠️ チャンネルを特定できませんでした。", ephemeral=True)
-            return
-        guild = _require_guild(ctx_or_inter)
-        user = ctx_or_inter.user if isinstance(ctx_or_inter, discord.Interaction) else ctx_or_inter.author
-        error = _listen_permission_error(guild, channel.id, user)
+        target = channel or ctx.channel
+        guild = _require_guild(ctx)
+        error = _listen_permission_error(guild, target.id, ctx.author)
         if error:
-            await send_response(ctx_or_inter, error, ephemeral=True)
+            await ctx.send(error, ephemeral=True)
             return
-        added = self.channel_store.add(guild.id, channel.id)
-        msg = f"📢 <#{channel.id}> を読み上げ対象に追加しました。" if added else f"<#{channel.id}> はすでに登録済みです。"
-        await send_response(ctx_or_inter, msg)
+        added = self.channel_store.add(guild.id, target.id)
+        msg = f"📢 <#{target.id}> を読み上げ対象に追加しました。" if added else f"<#{target.id}> はすでに登録済みです。"
+        await ctx.send(msg)
 
     @listen_group.command(name="remove", description="読み上げ対象チャンネルを削除します")
     @app_commands.describe(channel="削除するテキストチャンネル（省略時は現在のチャンネル）")
     async def listen_remove_prefix(self, ctx: commands.Context, channel: discord.TextChannel | None = None):
-        await self._listen_remove(ctx, channel or ctx.channel)
-
-    async def _listen_remove(self, ctx_or_inter, channel: discord.abc.Snowflake | None):
-        if channel is None:
-            await send_response(ctx_or_inter, "⚠️ チャンネルを特定できませんでした。", ephemeral=True)
-            return
-        guild = ctx_or_inter.guild
-        removed = self.channel_store.remove(guild.id, channel.id)
-        msg = f"🔇 <#{channel.id}> を読み上げ対象から削除しました。" if removed else f"<#{channel.id}> は登録されていません。"
-        await send_response(ctx_or_inter, msg)
+        target = channel or ctx.channel
+        removed = self.channel_store.remove(_require_guild(ctx).id, target.id)
+        msg = f"🔇 <#{target.id}> を読み上げ対象から削除しました。" if removed else f"<#{target.id}> は登録されていません。"
+        await ctx.send(msg)
 
     @listen_group.command(name="list", description="読み上げ対象チャンネル一覧を表示します")
     async def listen_list_prefix(self, ctx: commands.Context):
-        await self._listen_list(ctx)
-
-    async def _listen_list(self, ctx_or_inter):
-        channels = self.channel_store.get(ctx_or_inter.guild.id)
+        channels = self.channel_store.get(_require_guild(ctx).id)
         if not channels:
             msg = "読み上げ対象のチャンネルが登録されていません。"
         else:
             lines = "\n".join(f"• <#{cid}>" for cid in channels)
             msg = f"📋 読み上げ対象チャンネル:\n{lines}"
-        await send_response(ctx_or_inter, msg)
+        await ctx.send(msg)
 
     # ------------------------------------------------------------------ #
     # Voice state event
@@ -556,6 +446,9 @@ class TTS(GuildOnlyCog):
     ):
         # Bot 自身の切断は _TrackedVoiceClient.cleanup で片付ける（再接続中の一時的な退出と区別するため）
         if member.bot:
+            me = self.bot.user
+            if me is not None and member.id == me.id:
+                self._on_self_moved(member.guild, before, after)
             return
         guild = member.guild
         vc = _voice_client(guild)
@@ -574,6 +467,24 @@ class TTS(GuildOnlyCog):
             non_bots = [m for m in bot_channel.members if not m.bot]
             if not non_bots:
                 self._schedule_auto_leave(guild.id)
+
+    def _on_self_moved(
+        self,
+        guild: discord.Guild,
+        before: discord.VoiceState,
+        after: discord.VoiceState,
+    ) -> None:
+        """Bot 自身が別の VC に移されたとき、移動先に人がいなければ人が退室したときと同じく自動退出する"""
+        # 切断（after なし）・再接続（before なし）は移動ではない
+        if before.channel is None or after.channel is None or before.channel == after.channel:
+            return
+        if _voice_client(guild) is None:
+            return
+        if any(not m.bot for m in after.channel.members):
+            # 人のいる VC に移されたら、移動元で予約した自動退出は取り消す
+            self._cancel_auto_leave(guild.id)
+        else:
+            self._schedule_auto_leave(guild.id)
 
     async def _maybe_autojoin(
         self,
@@ -609,14 +520,9 @@ class TTS(GuildOnlyCog):
     @commands.Cog.listener()
     async def on_guild_remove(self, guild: discord.Guild):
         """サーバーから退出・キックされたら、そのサーバーのデータを削除する（辞書・サーバー設定は各 Cog が削除）"""
-        guild_id = guild.id
-        self._cancel_auto_leave(guild_id)
-        self.playback.stop(guild_id)
-        self._speed.pop(guild_id, None)
-        self._last_author.pop(guild_id, None)
-        self._autojoin_locks.pop(guild_id, None)
-        self.channel_store.clear(guild_id)
-        print(f"[GUILD REMOVE] サーバー {guild_id} のデータを削除しました")
+        self._reset_guild_session(guild.id)
+        self._autojoin_locks.pop(guild.id, None)
+        print(f"[GUILD REMOVE] サーバー {guild.id} のデータを削除しました")
 
     # ------------------------------------------------------------------ #
     # Message event
@@ -624,15 +530,12 @@ class TTS(GuildOnlyCog):
 
     @commands.Cog.listener()
     async def on_message(self, message: discord.Message):
-        if message.author.bot:
+        guild = message.guild
+        if message.author.bot or guild is None or guild.voice_client is None:
             return
-        if message.guild is None:
+        if not self.channel_store.is_watched(guild.id, message.channel.id):
             return
-        if message.guild.voice_client is None:
-            return
-        if not self.channel_store.is_watched(message.guild.id, message.channel.id):
-            return
-        if self.guild_settings.is_ignored(message.guild.id, message.author.id):
+        if self.guild_settings.is_ignored(guild.id, message.author.id):
             return
 
         # コマンド呼び出し（プレフィックスで始まる）は読み上げない
@@ -640,28 +543,29 @@ class TTS(GuildOnlyCog):
         if isinstance(prefix, str) and message.content.startswith(prefix):
             return
 
-        guild_id = message.guild.id
+        text = self._speech_text(guild.id, message)
+        if text is None:
+            return
+        # enqueue時点でスピーカーと速度を解決（後から変更しても影響しない）
+        self._enqueue(guild.id, text, self._effective_speaker(message.author.id))
+
+    def _speech_text(self, guild_id: int, message: discord.Message) -> str | None:
+        """メッセージを読み上げる文に変換する（読み上げ不要なら None）。名前読み上げの前置きもここで付ける"""
         word_dict = self.word_dict.items(guild_id)
         text = filter_message(message.content, word_dict, self.max_length)
         if text is None:
-            return
+            return None
 
         # 名前読み上げ: 直前と同じ発言者なら省略する
         author_id = message.author.id
         if self.guild_settings.read_name(guild_id) and self._last_author.get(guild_id) != author_id:
             # filter_message の「以下省略」付与を避けるため、名前は自前で切り詰める
-            name = filter_message(message.author.display_name, word_dict, max_length=len(message.author.display_name) * 4)
+            display_name = message.author.display_name
+            name = filter_message(display_name, word_dict, max_length=len(display_name) * 4)
             if name:
                 text = f"{name[:_NAME_MAX_LEN]}さん、{text}"
         self._last_author[guild_id] = author_id
-
-        # enqueue時点でスピーカーと速度を解決（後から変更しても影響しない）
-        item = TTSItem(
-            text=text,
-            speaker_id=self._effective_speaker(message.author.id),
-            speed=self._guild_speed(message.guild.id),
-        )
-        self.playback.enqueue(message.guild.id, item)
+        return text
 
     # ------------------------------------------------------------------ #
     # Admin commands
@@ -672,12 +576,8 @@ class TTS(GuildOnlyCog):
     @commands.has_permissions(manage_guild=True)
     async def reload_speakers(self, ctx: commands.Context):
         await ctx.defer(ephemeral=True)
-        async with self._speakers_lock:
-            self._speakers_cache = None
-            self._speaker_id_map = None
-        ok = await self._ensure_speakers_cache()
-        if ok:
-            await ctx.send(f"🔄 スピーカーキャッシュを更新しました（{len(self._speaker_id_map or {})}スタイル）。", ephemeral=True)
+        if await self.speakers.reload():
+            await ctx.send(f"🔄 スピーカーキャッシュを更新しました（{len(self.speakers.id_map or {})}スタイル）。", ephemeral=True)
         else:
             await ctx.send("⚠️ VOICEVOX に接続できませんでした。ENGINEが起動しているか確認してください。", ephemeral=True)
 

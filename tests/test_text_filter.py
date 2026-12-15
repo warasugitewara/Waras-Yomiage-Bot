@@ -86,3 +86,57 @@ def test_word_dict_items_cache_is_invalidated(tmp_path: Path, monkeypatch: pytes
     assert wd.items(1) == frozenset({("dog", "いぬ")})
     wd.import_dict(1, {"x": "えっくす"}, replace=True)
     assert wd.items(1) == frozenset({("x", "えっくす")})
+
+
+def test_case_variants_resolve_deterministically() -> None:
+    """大文字小文字だけ違う語は、書いたとおりの語を優先し、それ以外は並び順で決める（起動ごとに変わらない）"""
+    d = {"ABC": "エービーシー", "abc": "あびし"}
+    assert filter_message("ABC", d) == "エービーシー"
+    assert filter_message("abc", d) == "あびし"
+    assert filter_message("Abc", d) == "エービーシー"  # sorted で "ABC" が先
+
+
+def test_case_variants_same_reading_regardless_of_hash_seed() -> None:
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    code = "from text_filter import filter_message; print(filter_message('Abc abc ABC', {'ABC': 'X', 'abc': 'Y', 'aBc': 'Z'}))"
+    results = set()
+    for seed in ("1", "2", "3", "4"):
+        env = {**os.environ, "PYTHONHASHSEED": seed}
+        out = subprocess.run(
+            [sys.executable, "-c", code], env=env, cwd=Path(__file__).parent.parent,
+            capture_output=True, text=True, check=True,
+        )
+        results.add(out.stdout.strip())
+    assert results == {"X Y X"}
+
+
+def test_repeated_custom_emoji_is_read_once() -> None:
+    """同じカスタム絵文字の連打（間に空白があっても）は1回だけ読む"""
+    assert filter_message("<:smile:1>" * 10, {}) == "smile"
+    assert filter_message(" ".join(["<a:party_parrot:2>"] * 10), {}) == "party_parrot"
+    assert filter_message("やった<:smile:1><:smile:1><:smile:1>", {}) == "やったsmile"
+
+
+def test_repeated_unicode_emoji_is_collapsed() -> None:
+    """Unicode の絵文字の連打も1つにまとめる（肌の色や ZWJ の合成絵文字も1つとして数える）"""
+    assert filter_message("😂😂😂😂😂😂", {}) == "😂"
+    assert filter_message("😂 😂 😂 😂", {}) == "😂"
+    assert filter_message("👍🏻👍🏻👍🏻👍🏻", {}) == "👍🏻"
+    family = "👨‍👩‍👧"
+    assert filter_message(family * 3, {}) == family
+
+
+def test_emoji_per_message_is_limited() -> None:
+    """違う絵文字を並べても、1メッセージで読むのは3つまで"""
+    assert filter_message("おはよう<:a:1><:b:2><:c:3><:d:4><:e:5>", {}) == "おはようabc"
+    assert filter_message("🍣🍜🍙🍤🍱", {}) == "🍣🍜🍙"
+
+
+def test_same_emoji_apart_is_not_merged() -> None:
+    """文の間に置いた同じ絵文字は連打ではないので、上限の範囲で読む"""
+    assert filter_message("<:w:1>あ<:w:1>い", {}) == "wあwい"
+    assert filter_message("今日は☀️です", {}) == "今日は☀️です"

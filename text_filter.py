@@ -10,7 +10,7 @@ from config import get_config
 _URL_RE = re.compile(r"https?://\S+")
 
 # URL サービス分類テーブル（マッチ順に評価）
-_URL_LABELS: list[tuple[re.Pattern, str]] = [
+_BUILTIN_URL_LABELS: list[tuple[re.Pattern, str]] = [
     (re.compile(r"https?://(?:www\.)?github\.com/",         re.IGNORECASE), "GitHubリンク"),
     (re.compile(r"https?://(?:www\.)?youtu(?:\.be|be\.com)/", re.IGNORECASE), "YouTubeリンク"),
     (re.compile(r"https?://(?:www\.)?(?:twitter|x)\.com/", re.IGNORECASE), "Twitterリンク"),
@@ -40,7 +40,7 @@ def _parse_custom_url_labels(raw: str) -> list[tuple[re.Pattern, str]]:
 
 
 # 運用者ごとの URL ラベル（.env の CUSTOM_URL_LABELS）を組み込みより先に評価する
-_URL_LABELS[:0] = _parse_custom_url_labels(get_config().custom_url_labels)
+_URL_LABELS = _parse_custom_url_labels(get_config().custom_url_labels) + _BUILTIN_URL_LABELS
 
 
 def _classify_url(m: re.Match) -> str:
@@ -62,8 +62,16 @@ _INLINE_CODE_RE = re.compile(r"`([^`]+)`")
 # Discord メンション (<@123>, <@!123>, <#123>, <@&123>)
 _MENTION_RE = re.compile(r"<(?:@[!&]?|#)\d+>")
 
-# カスタム絵文字 <:name:id> <a:name:id>
-_EMOJI_RE = re.compile(r"<a?:\w+:\d+>")
+# 絵文字: カスタム絵文字 <:name:id> <a:name:id>（group 1 が名前）か、Unicode の絵文字
+# （肌の色・異体字セレクタ・ZWJ でつないだ合成絵文字は1つとして扱う）
+_EMOJI_BASE = "[\U0001F000-\U0001FAFF\u2600-\u27BF\u2B00-\u2BFF\u2300-\u23FF]"
+_EMOJI_MOD = "[\uFE0F\U0001F3FB-\U0001F3FF]*"
+_EMOJI_RE = re.compile(
+    rf"<a?:(\w+):\d+>|{_EMOJI_BASE}{_EMOJI_MOD}(?:\u200D{_EMOJI_BASE}{_EMOJI_MOD})*"
+)
+
+# 1メッセージで読む絵文字の上限（これを超えた分は読まない）
+_EMOJI_MAX = 3
 
 # 連続する改行・空白を1つに
 _WHITESPACE_RE = re.compile(r"\s+")
@@ -110,15 +118,43 @@ def _collapse_repeated_lines(text: str) -> str:
     return " ".join(result)           # 改行ではなく半角スペースで連結
 
 
+def _limit_emoji(text: str) -> str:
+    """絵文字の連打で同じ名前を何度も読まないようにする。
+
+    - 同じ絵文字が続いたら（間が空白だけでも）1つにまとめる
+    - 1メッセージで読む絵文字は _EMOJI_MAX 個まで（それ以降は読まない）
+    カスタム絵文字は名前に置き換え、Unicode の絵文字はそのまま残す。
+    """
+    kept = 0
+    prev: str | None = None
+    prev_end = 0
+
+    def _replace(m: re.Match[str]) -> str:
+        nonlocal kept, prev, prev_end
+        token = m.group(0) if m.group(1) is None else m.group(1)
+        consecutive = prev == token and not text[prev_end:m.start()].strip()
+        prev, prev_end = token, m.end()
+        if consecutive or kept >= _EMOJI_MAX:
+            return ""
+        kept += 1
+        return token
+
+    return _EMOJI_RE.sub(_replace, text)
+
+
 @functools.lru_cache(maxsize=32)
 def _compile_dict(
     items: frozenset[tuple[str, str]],
-) -> tuple[re.Pattern[str], dict[str, str]] | None:
-    """辞書から置換用の正規表現を生成する（辞書内容が同じ間は再利用）。
+) -> tuple[re.Pattern[str], dict[str, str], dict[str, str]] | None:
+    """辞書から置換用の正規表現と、(完全一致の表, 大文字小文字を無視した表) を生成する（辞書内容が同じ間は再利用）。
 
     正規表現の交替 (A|B) は「先に書いた方」を優先するため、長い語から並べる
     ことで最長一致にする。例: 「東京駅」を「東京」より先に試す。
     ASCII のみの単語は \b で単語境界を付けて部分一致を防ぐ。
+
+    「ABC」と「abc」のように大文字小文字だけが違う語が両方あるときは、書いたとおりの語を優先し、
+    どちらとも違う書き方（「Abc」など）は語の並び順で先の方を使う。frozenset の順に任せると
+    文字列のハッシュ（起動ごとに変わる）で読みが決まり、再起動のたびに読みが変わってしまう。
     """
     # 空キーは空文字にマッチし全文字間へ展開されるため除外する
     sorted_words = sorted((w for w, _ in items if w), key=len, reverse=True)
@@ -132,8 +168,11 @@ def _compile_dict(
         else:
             alternatives.append(esc)
     combined_pat = re.compile("|".join(alternatives), re.IGNORECASE)
-    lower_dict = {k.lower(): v for k, v in items}
-    return combined_pat, lower_dict
+    exact_dict = dict(items)
+    lower_dict: dict[str, str] = {}
+    for k, v in sorted(items):
+        lower_dict.setdefault(k.lower(), v)
+    return combined_pat, exact_dict, lower_dict
 
 
 def filter_message(
@@ -163,8 +202,8 @@ def filter_message(
     # メンションを除去
     text = _MENTION_RE.sub("", text)
 
-    # カスタム絵文字をコロン付き名前に（例: <:smile:123> → smile）
-    text = _EMOJI_RE.sub(lambda m: m.group(0).split(":")[1], text)
+    # 絵文字の連打を抑える（カスタム絵文字は名前で読む。例: <:smile:123> → smile）
+    text = _limit_emoji(text)
 
     # 読み替え辞書を適用（大文字小文字区別なし）
     if word_dict:
@@ -172,10 +211,13 @@ def filter_message(
         items = word_dict if isinstance(word_dict, frozenset) else frozenset(word_dict.items())
         compiled = _compile_dict(items)
         if compiled is not None:
-            combined_pat, lower_dict = compiled
+            combined_pat, exact_dict, lower_dict = compiled
 
             def _dict_replace(m: re.Match[str]) -> str:
-                return lower_dict.get(m.group(0).lower(), m.group(0))
+                word = m.group(0)
+                if word in exact_dict:
+                    return exact_dict[word]
+                return lower_dict.get(word.lower(), word)
 
             text = combined_pat.sub(_dict_replace, text)
 

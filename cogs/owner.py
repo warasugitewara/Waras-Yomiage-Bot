@@ -81,8 +81,16 @@ class Owner(commands.Cog):
         msg = f"📤 ユーザー設定をエクスポートしました（{len(data)}件）"
         if isinstance(ctx_or_inter, discord.Interaction):
             await ctx_or_inter.followup.send(msg, file=file, ephemeral=True)
-        else:
+        elif ctx_or_inter.guild is None:
             await ctx_or_inter.send(msg, file=file)
+        else:
+            # サーバーのチャンネルでは全ユーザーの ID が他の人にも見えてしまうため、実行者の DM に送る
+            try:
+                await ctx_or_inter.author.send(msg, file=file)
+            except discord.HTTPException:
+                await ctx_or_inter.send("⚠️ DM を送れませんでした。サーバーメンバーからの DM を許可してから、もう一度実行してください。")
+                return
+            await ctx_or_inter.send("📤 エクスポートしたファイルを DM で送りました。")
 
     # ── import_users ──────────────────────────────────────────────────────
 

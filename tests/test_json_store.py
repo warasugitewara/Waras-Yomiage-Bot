@@ -57,3 +57,58 @@ def test_validate_dict() -> None:
 
 def test_validate_users_rejects_bool() -> None:
     assert _validate_users({"1": True}) is None
+
+
+def test_channel_clear_without_entries_keeps_backups(tmp_path: Path) -> None:
+    """登録のないギルドの clear（/leave のたびに呼ばれる）で保存せず、バックアップを押し出さない"""
+    from channel_store import ChannelStore
+
+    path = tmp_path / "channels.json"
+    store = ChannelStore(path)
+    store.add(1, 10)
+    store.add(1, 11)
+    backup = path.with_suffix(".bak1").read_text(encoding="utf-8")
+
+    store.clear(2)
+    assert path.with_suffix(".bak1").read_text(encoding="utf-8") == backup
+    assert not path.with_suffix(".bak2").exists()
+
+    store.clear(1)
+    assert ChannelStore(path).get(1) == set()
+
+
+def test_setting_same_value_does_not_save(tmp_path: Path) -> None:
+    """同じ値を設定し直しても保存しない（バックアップの世代を押し出さない）"""
+    from channel_store import WordDict
+    from guild_settings import GuildSettingsStore
+    from user_store import UserVoiceStore
+
+    users = UserVoiceStore(path=tmp_path / "users.json")
+    words = WordDict(tmp_path / "dict.json")
+    settings = GuildSettingsStore(tmp_path / "gs.json")
+    users.set(1, 8)
+    words.add(1, "cat", "ねこ")
+    settings.set_autojoin(1, 20, 10)
+    settings.set_read_name(1, True)
+    files = sorted(tmp_path.iterdir())
+    mtimes = {p: p.stat().st_mtime_ns for p in files}
+
+    users.set(1, 8)
+    words.add(1, "cat", "ねこ")
+    settings.set_autojoin(1, 20, 10)
+    settings.set_read_name(1, True)
+    settings.set_read_name(2, False)  # 未設定のサーバーで既定値（オフ）にしても保存しない
+    assert sorted(tmp_path.iterdir()) == files
+    assert {p: p.stat().st_mtime_ns for p in files} == mtimes
+
+    # 値が変われば保存する
+    users.set(1, 3)
+    words.add(1, "cat", "ネコ")
+    settings.set_autojoin(1, 20, 11)
+    settings.set_read_name(1, False)
+    assert users.get(1) == 3
+    assert UserVoiceStore(path=tmp_path / "users.json").get(1) == 3
+    assert WordDict(tmp_path / "dict.json").all(1) == {"cat": "ネコ"}
+    reloaded = GuildSettingsStore(tmp_path / "gs.json")
+    assert reloaded.autojoin_text(1, 20) == 11
+    assert not reloaded.read_name(1)

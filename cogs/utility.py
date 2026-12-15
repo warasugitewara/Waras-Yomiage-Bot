@@ -1,5 +1,7 @@
 """utility Cog — ping / about / help"""
 
+import platform
+import sys
 import time
 
 import discord
@@ -81,8 +83,6 @@ class Utility(commands.Cog):
         max_length = config.max_text_length
 
         # ランタイム情報
-        import platform
-        import sys
         guild_count = len(self.bot.guilds)
         user_count = sum(g.member_count or 0 for g in self.bot.guilds)
         ws_ms = round(self.bot.latency * 1000)
@@ -201,7 +201,7 @@ class Utility(commands.Cog):
             description=f"スラッシュ `/` またはプレフィックス `{get_config().prefix}` で使えます。",
             color=discord.Color.blurple(),
         )
-        
+
         for category, cmds in _HELP_DATA:
             val = "\n".join(f"**{name}** : {desc}" for name, desc in cmds)
             embed.add_field(name=category, value=val, inline=False)

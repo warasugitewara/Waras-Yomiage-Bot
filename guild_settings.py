@@ -3,14 +3,9 @@
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from json_store import load_json, save_json
+from json_store import DATA_DIR, is_int, load_json, save_json
 
-_DATA_DIR = Path(__file__).parent / "data"
-_SETTINGS_FILE = _DATA_DIR / "guild_settings.json"
-
-
-def _is_int(v: object) -> bool:
-    return isinstance(v, int) and not isinstance(v, bool)
+_SETTINGS_FILE = DATA_DIR / "guild_settings.json"
 
 
 def _is_id_str(v: object) -> bool:
@@ -43,9 +38,9 @@ def _validate_settings(raw: object) -> dict[int, GuildSettings] | None:
         read_name = entry.get("read_name", False)
         if not isinstance(autojoin, dict) or not isinstance(ignored, list) or not isinstance(read_name, bool):
             return None
-        if not all(_is_id_str(k) and _is_int(v) for k, v in autojoin.items()):
+        if not all(_is_id_str(k) and is_int(v) for k, v in autojoin.items()):
             return None
-        if not all(_is_int(u) for u in ignored):
+        if not all(is_int(u) for u in ignored):
             return None
         result[int(gid)] = GuildSettings(
             autojoin={int(k): v for k, v in autojoin.items()},
@@ -92,6 +87,8 @@ class GuildSettingsStore:
 
     def set_autojoin(self, guild_id: int, vc_id: int, text_id: int) -> None:
         """自動参加 VC を登録（既存なら読み上げ先を上書き）"""
+        if self.autojoin_text(guild_id, vc_id) == text_id:
+            return  # 変更がなければ保存しない（バックアップの世代を無駄に送らない）
         self._get(guild_id).autojoin[vc_id] = text_id
         self._save()
 
@@ -153,6 +150,8 @@ class GuildSettingsStore:
     # ---- 名前読み上げ ----
 
     def set_read_name(self, guild_id: int, enabled: bool) -> None:
+        if self.read_name(guild_id) == enabled:
+            return  # 変更がなければ保存しない（バックアップの世代を無駄に送らない）
         self._get(guild_id).read_name = enabled
         self._prune(guild_id)
         self._save()

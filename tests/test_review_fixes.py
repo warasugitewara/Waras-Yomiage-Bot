@@ -1,15 +1,18 @@
 """レビュー報告書 R-1 / R-2 / R-3 の回帰テスト"""
 
+import asyncio
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Any, cast
 
 import discord
 import pytest
+from discord.ext import commands
 
 import cogs.tts as tts_mod
 import discord_helpers
+import speakers
 from cogs.dictionary import Dictionary
 from cogs.owner import Owner
 from cogs.server_settings import ServerSettings
@@ -110,9 +113,9 @@ def test_bot_disables_all_mentions() -> None:
 
 
 def test_credit_overrides() -> None:
-    assert tts_mod.credit_for("ずんだもん") == "VOICEVOX:ずんだもん"
-    assert tts_mod.credit_for("もち子さん") == "VOICEVOX:もち子(cv 明日葉よもぎ)"
-    assert tts_mod.credit_for("里石ユカ") == "VOICEVOX:里石ユカ（つぼみ）"
+    assert speakers.credit_for("ずんだもん") == "VOICEVOX:ずんだもん"
+    assert speakers.credit_for("もち子さん") == "VOICEVOX:もち子(cv 明日葉よもぎ)"
+    assert speakers.credit_for("里石ユカ") == "VOICEVOX:里石ユカ（つぼみ）"
 
 
 # ---- L-4: サーバーから退出したらデータを削除する
@@ -329,16 +332,16 @@ async def test_credits_in_use_and_allowed_speakers(monkeypatch: pytest.MonkeyPat
     )
     cog = tts_mod.TTS(cast(YomiageBot, bot))
     cog._config = load_config({"ALLOWED_SPEAKERS": "3,20"})
-    cog._speakers_cache = [
+    cog.speakers.set_speakers([
         {"name": "ずんだもん", "styles": [{"id": 3, "name": "ノーマル"}]},
         {"name": "もち子さん", "styles": [{"id": 20, "name": "ノーマル"}]},
         {"name": "No.7", "styles": [{"id": 29, "name": "ノーマル"}]},
-    ]
-    cog._speaker_id_map = {3: ("ずんだもん", "ノーマル"), 20: ("もち子さん", "ノーマル"), 29: ("No.7", "ノーマル")}
+    ])
 
     # 許可されていない No.7 はクレジットにも選択肢にも出ない
     assert await cog.credits_in_use() == ["VOICEVOX:ずんだもん", "VOICEVOX:もち子(cv 明日葉よもぎ)"]
-    assert await cog._get_valid_speaker_ids() == {3, 20}
+    assert await cog.speakers.valid_ids() == {3, 20}
+    assert cog.speakers.listing() == ["**ずんだもん**\n　ノーマル: `3`", "**もち子さん**\n　ノーマル: `20`"]
     # 許可外の ID を設定済みのユーザーはデフォルトで読み上げる
     assert cog._effective_speaker(2) == cog.default_speaker
     assert cog._effective_speaker(1) == 20
@@ -392,6 +395,9 @@ class _FakeCtx:
 
     async def send(self, msg: str, **_kwargs: object) -> None:
         self.sent.append(msg)
+
+    async def defer(self, **_kwargs: object) -> None:
+        pass
 
 
 async def test_autojoin_add_rejects_channel_invisible_to_author(
@@ -524,12 +530,11 @@ async def test_myvoice_set_respects_allowed_speakers_when_engine_down() -> None:
     async def engine_down() -> bool:
         return False
 
-    cog._ensure_speakers_cache = engine_down  # type: ignore[method-assign]
-    ctx = _FakeCtx(SimpleNamespace(id=1), _member(1))
-    ctx.user = ctx.author  # type: ignore[attr-defined]  # commands.Context ではないため Interaction 側の属性で引かれる
-    await cog._myvoice_set(ctx, 29)
-    assert saved == {} and "存在しません" in ctx.sent[0]
-    await cog._myvoice_set(ctx, 3)
+    cog.speakers.ensure_loaded = engine_down  # type: ignore[method-assign]
+    ctx = cast(commands.Context, _FakeCtx(SimpleNamespace(id=1), _member(1)))
+    await cog._set_voice(ctx, 29)
+    assert saved == {} and "存在しません" in cast(_FakeCtx, ctx).sent[0]
+    await cog._set_voice(ctx, 3)
     assert saved == {1: 3}
     await cog.cog_unload()
 
@@ -546,11 +551,226 @@ async def test_myvoice_info_shows_effective_voice() -> None:
     )
     cog = tts_mod.TTS(cast(YomiageBot, bot))
     cog._config = load_config({"ALLOWED_SPEAKERS": "3"})
-    cog._speakers_cache = []
-    cog._speaker_id_map = {3: ("ずんだもん", "ノーマル"), 29: ("No.7", "ノーマル")}
+    cog.speakers.set_speakers([
+        {"name": "ずんだもん", "styles": [{"id": 3, "name": "ノーマル"}]},
+        {"name": "No.7", "styles": [{"id": 29, "name": "ノーマル"}]},
+    ])
     ctx = _FakeCtx(SimpleNamespace(id=1), _member(1))
-    ctx.user = ctx.author  # type: ignore[attr-defined]  # commands.Context ではないため Interaction 側の属性で引かれる
-    await cog._myvoice_info(ctx)
+    # Cog を bot に登録していないため、コマンドの本体を直接呼ぶ
+    info = cast(Callable[..., Awaitable[None]], tts_mod.TTS.myvoice_info_prefix.callback)
+    await info(cog, ctx)
     assert "ずんだもん / ノーマル" in ctx.sent[0] and "VOICEVOX:ずんだもん" in ctx.sent[0]
     assert "No.7" not in ctx.sent[0] and "`29`" in ctx.sent[0]
+    await cog.cog_unload()
+
+
+# ---- /join の接続失敗
+
+
+def _join_fixture(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> tuple["tts_mod.TTS", "_FakeCtx", list[tuple[str, str]]]:
+    """_join_vc が error を送出する状態の TTS と、/join を実行するユーザーの Context を作る"""
+    import channel_store
+    from bot import YomiageBot
+
+    monkeypatch.setattr(channel_store, "_CHANNELS_FILE", tmp_path / "channels.json")
+
+    notified: list[tuple[str, str]] = []
+
+    async def webhook_send(level: str, title: str, *_args: object, **_kwargs: object) -> None:
+        notified.append((level, title))
+
+    bot = SimpleNamespace(
+        user_voice_store=SimpleNamespace(get=lambda _uid: 3), word_dict=None, guild_settings=None,
+        webhook=SimpleNamespace(send=webhook_send),
+    )
+    cog = tts_mod.TTS(cast(YomiageBot, bot))
+
+    async def failing_join(_channel: object) -> object:
+        raise error
+
+    monkeypatch.setattr(cog, "_join_vc", failing_join)
+    guild = SimpleNamespace(id=1)
+    voice_channel = SimpleNamespace(id=20, guild=guild)
+    # join は ctx.author が discord.Member かどうかで VC を調べるため、本物の Member を最小限で作る
+    author = discord.Member.__new__(discord.Member)
+    author._user = SimpleNamespace(id=7)  # type: ignore[assignment]
+    author.guild = SimpleNamespace(_voice_state_for=lambda _uid: SimpleNamespace(channel=voice_channel))  # type: ignore[assignment]
+    ctx = _FakeCtx(guild, author)
+    ctx.interaction = None  # type: ignore[attr-defined]
+    ctx.channel = SimpleNamespace(id=10)  # type: ignore[attr-defined]
+    return cog, ctx, notified
+
+
+async def test_join_unexpected_error_is_notified(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """/join の想定外のエラーは利用者に伝えたうえで運用者にも通知する"""
+    cog, ctx, notified = _join_fixture(tmp_path, monkeypatch, RuntimeError("boom"))
+    join = cast(Callable[..., Awaitable[None]], tts_mod.TTS.join.callback)
+    await join(cog, ctx)
+    assert ctx.sent == ["⚠️ 予期しないエラーが発生しました: boom"]
+    assert notified == [("error", "VC 参加エラー")]
+    assert not cog.channel_store.is_watched(1, 10)
+    await cog.cog_unload()
+
+
+async def test_join_timeout_says_it_timed_out(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """接続タイムアウトは文言が空のため、タイムアウトしたと伝える（運用者への通知はしない）"""
+    cog, ctx, notified = _join_fixture(tmp_path, monkeypatch, TimeoutError())
+    join = cast(Callable[..., Awaitable[None]], tts_mod.TTS.join.callback)
+    await join(cog, ctx)
+    assert ctx.sent == ["⚠️ VC への接続がタイムアウトしました。しばらくしてからもう一度お試しください。"]
+    assert notified == []
+    await cog.cog_unload()
+
+
+# ---- owner export_users（prefix）はチャンネルに全ユーザーの ID を出さない
+
+
+class _ExportUser:
+    def __init__(self, fail: bool = False) -> None:
+        self.id = 1
+        self.fail = fail
+        self.dms: list[tuple[str, object]] = []
+
+    async def send(self, msg: str, *, file: object = None) -> None:
+        if self.fail:
+            raise discord.Forbidden(cast(Any, SimpleNamespace(status=403, reason="Forbidden")), "Cannot send messages to this user")
+        self.dms.append((msg, file))
+
+
+class _ExportCtx(commands.Context):
+    """export_users の送り先を記録する Context（チャンネルへの送信は sent に残す）"""
+
+    def __init__(self, guild: object, author: _ExportUser) -> None:
+        self._guild = guild
+        self._author = author
+        self.sent: list[tuple[str, object]] = []
+
+    @property
+    def guild(self) -> Any:  # type: ignore[override]
+        return self._guild
+
+    @property
+    def author(self) -> Any:  # type: ignore[override]
+        return self._author
+
+    async def send(self, content: Any = None, **kwargs: Any) -> Any:  # type: ignore[override]
+        self.sent.append((content, kwargs.get("file")))
+
+
+def _export_owner() -> Owner:
+    store = SimpleNamespace(export_all=lambda: {"111": 3, "222": 8})
+    return Owner(cast("YomiageBot", SimpleNamespace(user_voice_store=store, owner_ids=frozenset({1}))))
+
+
+async def test_export_users_in_guild_goes_to_dm() -> None:
+    user = _ExportUser()
+    ctx = _ExportCtx(SimpleNamespace(id=1), user)
+    await _export_owner()._export_users(ctx)
+    assert len(user.dms) == 1 and isinstance(user.dms[0][1], discord.File)
+    # チャンネルにはファイルを出さず、DM に送ったことだけを伝える
+    assert ctx.sent == [("📤 エクスポートしたファイルを DM で送りました。", None)]
+
+
+async def test_export_users_dm_closed_posts_nothing_to_channel() -> None:
+    user = _ExportUser(fail=True)
+    ctx = _ExportCtx(SimpleNamespace(id=1), user)
+    await _export_owner()._export_users(ctx)
+    assert user.dms == []
+    assert ctx.sent == [("⚠️ DM を送れませんでした。サーバーメンバーからの DM を許可してから、もう一度実行してください。", None)]
+
+
+async def test_export_users_in_dm_replies_there() -> None:
+    user = _ExportUser()
+    ctx = _ExportCtx(None, user)
+    await _export_owner()._export_users(ctx)
+    assert user.dms == []
+    assert len(ctx.sent) == 1 and isinstance(ctx.sent[0][1], discord.File)
+
+
+# ---- 空の VC に移されたときの自動退出
+
+
+def _move_fixture(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple["tts_mod.TTS", Any, list[str], Callable[[list[Any]], Any]]:
+    """Bot（id=99）が VC に接続している TTS と、VC・メンバーを作る関数を用意する"""
+    import channel_store
+    from bot import YomiageBot
+
+    monkeypatch.setattr(channel_store, "_CHANNELS_FILE", tmp_path / "channels.json")
+    guild = SimpleNamespace(id=1)
+    events: list[str] = []
+
+    async def disconnect(**_kwargs: object) -> None:
+        events.append("disconnect")
+
+    vc = SimpleNamespace(channel=None, disconnect=disconnect)
+    bot = SimpleNamespace(
+        user_voice_store=SimpleNamespace(get=lambda _uid: 3), word_dict=None, guild_settings=None,
+        user=SimpleNamespace(id=99), get_guild=lambda _gid: guild,
+    )
+    cog = tts_mod.TTS(cast(YomiageBot, bot))
+    cog.channel_store.add(1, 10)
+    monkeypatch.setattr(tts_mod, "_voice_client", lambda _g: vc)
+
+    def channel(members: list[Any]) -> Any:
+        return SimpleNamespace(members=members)
+
+    return cog, SimpleNamespace(guild=guild, vc=vc), events, channel
+
+
+def _state(channel: Any) -> discord.VoiceState:
+    return cast(discord.VoiceState, SimpleNamespace(channel=channel))
+
+
+async def test_moved_to_empty_vc_leaves_like_when_everyone_left(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Bot が人のいない VC に移されたら、人が全員退室したときと同じく自動退出して後片付けする"""
+    cog, env, events, channel = _move_fixture(tmp_path, monkeypatch)
+    me = cast(discord.Member, SimpleNamespace(id=99, bot=True, guild=env.guild))
+    human = SimpleNamespace(bot=False)
+    empty = channel([me])
+    env.vc.channel = empty
+
+    await cog.on_voice_state_update(me, _state(channel([human])), _state(empty))
+    task = cog._auto_leave_tasks[1]
+    real_sleep = asyncio.sleep
+    monkeypatch.setattr(tts_mod.asyncio, "sleep", lambda _s: real_sleep(0))
+    await task
+    assert events == ["disconnect"]
+    assert not cog.channel_store.is_watched(1, 10)
+    await cog.cog_unload()
+
+
+async def test_moved_to_vc_with_people_cancels_auto_leave(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cog, env, _events, channel = _move_fixture(tmp_path, monkeypatch)
+    me = cast(discord.Member, SimpleNamespace(id=99, bot=True, guild=env.guild))
+    human = SimpleNamespace(bot=False)
+    empty, occupied = channel([me]), channel([me, human])
+
+    await cog.on_voice_state_update(me, _state(occupied), _state(empty))
+    assert 1 in cog._auto_leave_tasks
+    await cog.on_voice_state_update(me, _state(empty), _state(occupied))
+    assert 1 not in cog._auto_leave_tasks
+    await cog.cog_unload()
+
+
+async def test_reconnect_and_other_bots_do_not_schedule_auto_leave(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """再接続（いったん抜けて入り直す）や、ほかの Bot の移動では自動退出を予約しない"""
+    cog, env, _events, channel = _move_fixture(tmp_path, monkeypatch)
+    me = cast(discord.Member, SimpleNamespace(id=99, bot=True, guild=env.guild))
+    other_bot = cast(discord.Member, SimpleNamespace(id=50, bot=True, guild=env.guild))
+    empty = channel([me])
+
+    await cog.on_voice_state_update(me, _state(empty), _state(None))
+    await cog.on_voice_state_update(me, _state(None), _state(empty))
+    await cog.on_voice_state_update(other_bot, _state(channel([])), _state(empty))
+    assert cog._auto_leave_tasks == {}
     await cog.cog_unload()
