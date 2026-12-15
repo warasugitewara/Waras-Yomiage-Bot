@@ -2,6 +2,7 @@
 
 import functools
 import re
+import unicodedata
 
 from config import get_config
 
@@ -59,6 +60,21 @@ _CODEBLOCK_RE = re.compile(r"```.*?```", re.DOTALL)
 # インラインコード `...` （バッククォートのみ除去して中身は読む）
 _INLINE_CODE_RE = re.compile(r"`([^`]+)`")
 
+# Discord のタイムスタンプ <t:1765800000:R>（数字の羅列を読まないよう「日時」と読む）
+_TIMESTAMP_RE = re.compile(r"<t:-?\d+(?::[tTdDfFsSR])?>")
+
+# スラッシュコマンドのメンション </join:123> </config set:123>（コマンド名だけ読む）
+_COMMAND_MENTION_RE = re.compile(r"</([^:<>]+):\d+>")
+
+# 埋め込みリンク [文字](https://...) と <https://...>（リンク文字だけ読む）
+_MASKED_LINK_RE = re.compile(r"\[([^\]\n]+)\]\(<?https?://[^\s)>]+>?\)")
+
+# 行頭の書式: 見出し # ## ###、小さい文字 -#、引用 > >>>、箇条書き - *
+_LINE_MARKUP_RE = re.compile(r"^[ \t]*(?:#{1,3}|-#|>>>|>|[-*])[ \t]+", re.MULTILINE)
+
+# 強調の記号 **太字** __下線__ ~~取り消し~~ *斜体* _斜体_（記号だけ外して中身は読む）
+_EMPHASIS_RE = re.compile(r"\*\*(.+?)\*\*|__(.+?)__|~~(.+?)~~|\*(?!\s)(.+?)(?<!\s)\*|(?<!\w)_(?!\s)(.+?)(?<!\s)_(?!\w)")
+
 # Discord メンション (<@123>, <@!123>, <#123>, <@&123>)
 _MENTION_RE = re.compile(r"<(?:@[!&]?|#)\d+>")
 
@@ -76,8 +92,15 @@ _EMOJI_MAX = 3
 # 連続する改行・空白を1つに
 _WHITESPACE_RE = re.compile(r"\s+")
 
-# 5文字以上連続する同一文字（横方向スパム抑制）
-_REPEAT_RE = re.compile(r"(.)\1{4,}")
+# 5文字以上連続する同一文字（横方向スパム抑制）。数字は桁が変わるので縮めない（100000円 → 1000円 にしない）
+_REPEAT_RE = re.compile(r"(\D)\1{4,}")
+
+# 同じ2〜4文字の並びが5回以上続く（abababab、草w草w草w草w草w）→ 3回に
+_REPEAT_UNIT_RE = re.compile(r"(\D{2,4}?)\1{4,}")
+
+# 空白で区切った同じ語が4回以上続く（w w w w、草 草 草 草）→ 3回に
+_REPEAT_WORD_RE = re.compile(r"(?<!\S)(\S+)(?: \1){3,}(?!\S)")
+_WORD_MAX_REPEAT = 3
 
 # ASCII英数字のみの単語（単語境界適用対象の判定用）
 _ASCII_WORD_RE = re.compile(r"^[a-zA-Z0-9]+$")
@@ -142,6 +165,46 @@ def _limit_emoji(text: str) -> str:
     return _EMOJI_RE.sub(_replace, text)
 
 
+def _is_symbol(ch: str) -> bool:
+    """句読点・記号（？ ！ ・ … 。 括弧 ~ + = $ ^ など）か。絵文字（So）と長音「ー」は含めない"""
+    cat = unicodedata.category(ch)
+    return cat[0] == "P" or cat in ("Sm", "Sc", "Sk")
+
+
+def _is_bracket(ch: str) -> bool:
+    """括弧・引用符か（「本当？ (笑)」の括弧を消さないよう、記号の連続には数えない）"""
+    return unicodedata.category(ch) in ("Ps", "Pe", "Pi", "Pf")
+
+
+def _collapse_symbol_runs(text: str) -> str:
+    """記号が続いたら（種類が混ざっていても、間が空白だけでも）最初の1つだけ残す。
+
+    例: "?????" → "?"、"！？！？" → "！"、"・・・" → "・"、"え??? ???" → "え?"
+    """
+    out: list[str] = []
+    in_run = False      # 直前に残した記号から、空白しか挟んでいない
+    pending_space = ""  # 記号の連続の途中かもしれない空白（連続が終わったら戻す）
+    for ch in text:
+        if ch.isspace():
+            if in_run:
+                pending_space += ch
+            else:
+                out.append(ch)
+            continue
+        if _is_symbol(ch) and not _is_bracket(ch):
+            if in_run:
+                pending_space = ""
+                continue
+            out.append(ch)
+            in_run = True
+            continue
+        out.append(pending_space)
+        pending_space = ""
+        in_run = False
+        out.append(ch)
+    return "".join(out)
+
+
 @functools.lru_cache(maxsize=32)
 def _compile_dict(
     items: frozenset[tuple[str, str]],
@@ -196,6 +259,13 @@ def filter_message(
     # インラインコードはバッククォートだけ外して中身は読む
     text = _INLINE_CODE_RE.sub(lambda m: m.group(1), text)
 
+    # Discord の書式: タイムスタンプ・コマンドのメンション・埋め込みリンク・見出しや強調の記号
+    text = _TIMESTAMP_RE.sub("日時", text)
+    text = _COMMAND_MENTION_RE.sub(lambda m: m.group(1), text)
+    text = _MASKED_LINK_RE.sub(lambda m: m.group(1), text)
+    text = _LINE_MARKUP_RE.sub("", text)
+    text = _EMPHASIS_RE.sub(lambda m: next(g for g in m.groups() if g is not None), text)
+
     # URL をサービス名に置換（GitHub/YouTube 等は識別、その他は「URLリンク」）
     text = _URL_RE.sub(_classify_url, text)
 
@@ -227,11 +297,17 @@ def filter_message(
     # 連続空白を整理（改行もスペースに正規化）
     text = _WHITESPACE_RE.sub(" ", text).strip()
 
-    # 横方向スパム: 同一文字の5連打以上を3文字に圧縮（wwwww→www、！！！！→！！！）
-    text = _REPEAT_RE.sub(lambda m: m.group(1) * 3, text)
+    # 記号の連打（?????、！？！？、・・・）は最初の1つに。辞書の後なので「？→はてな」等の登録は効く
+    text = _collapse_symbol_runs(text)
 
-    # 空になったら無視
-    if not text:
+    # 横方向スパム: 同一文字の5連打以上を3文字に圧縮（wwwww→www）
+    text = _REPEAT_RE.sub(lambda m: m.group(1) * 3, text)
+    # 同じ短い並び・同じ語の繰り返しも3回まで（abababab→ababab、w w w w→w w w）
+    text = _REPEAT_UNIT_RE.sub(lambda m: m.group(1) * 3, text)
+    text = _REPEAT_WORD_RE.sub(lambda m: " ".join([m.group(1)] * _WORD_MAX_REPEAT), text)
+
+    # 空になったら、または記号だけなら読まない（読める文字がないのに記号名を読むのを防ぐ）
+    if not text or all(ch.isspace() or _is_symbol(ch) for ch in text):
         return None
 
     # 長文カット

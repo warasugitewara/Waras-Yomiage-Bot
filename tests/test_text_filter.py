@@ -65,9 +65,10 @@ def test_dictionary_update_is_reflected() -> None:
 
 def test_long_input_is_truncated_before_dictionary() -> None:
     """辞書適用前に切り詰めても、出力は従来通り max_length で切られる"""
-    text = "ab " * 1000
+    # 同じ語だけの繰り返しは3回にまとめられるので、2語を交互に並べる
+    text = "ab cd " * 500
     result = filter_message(text, {"ab": "えー"}, max_length=10)
-    assert result == "えー えー えー え、以下省略"
+    assert result == "えー cd えー c、以下省略"
 
 
 def test_frozenset_dictionary_is_accepted() -> None:
@@ -140,3 +141,59 @@ def test_same_emoji_apart_is_not_merged() -> None:
     """文の間に置いた同じ絵文字は連打ではないので、上限の範囲で読む"""
     assert filter_message("<:w:1>あ<:w:1>い", {}) == "wあwい"
     assert filter_message("今日は☀️です", {}) == "今日は☀️です"
+
+
+@pytest.mark.parametrize("text", ["?????????", "？？？？？？", "!!!!!", "・・・・・・", "?!?!?!", "??? ??? ???", "「？？？」", "?"])
+def test_symbol_only_message_is_not_read(text: str) -> None:
+    assert filter_message(text, {}) is None
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("え??????", "え?"),
+        ("すごい!!! まじ???", "すごい! まじ?"),
+        ("ほんと？？ それな", "ほんと？ それな"),
+        ("本当？ (笑)", "本当？ (笑)"),
+        ("1.5倍", "1.5倍"),
+    ],
+)
+def test_symbol_run_is_collapsed_to_one(text: str, expected: str) -> None:
+    assert filter_message(text, {}) == expected
+
+
+def test_symbol_reading_from_dictionary_still_applies() -> None:
+    # 「？→はてな」のように辞書に登録した記号は読む（辞書の後で記号をまとめるため）
+    assert filter_message("?", {"?": "はてな"}) == "はてな"
+
+
+def test_repeated_unit_and_word_are_limited() -> None:
+    assert filter_message("abababababab", {}) == "ababab"
+    assert filter_message("w w w w w w w w", {}) == "w w w"
+    assert filter_message("草 草 草 草 草", {}) == "草 草 草"
+
+
+@pytest.mark.parametrize("text", ["100000円", "1000000円", "1212121212", "2026年 10000000人"])
+def test_digits_are_not_shortened(text: str) -> None:
+    assert filter_message(text, {}) == text
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("**重要** と __下線__ と ~~取り消し~~", "重要 と 下線 と 取り消し"),
+        ("*斜体* と _斜体_", "斜体 と 斜体"),
+        ("# 見出し", "見出し"),
+        ("-# 小さい文字", "小さい文字"),
+        ("> 引用です", "引用です"),
+        (">>> 複数行\n引用", "複数行 引用"),
+        ("- 箇条書き\n- 二つめ", "箇条書き 二つめ"),
+        ("<t:1765800000:R> に集合", "日時 に集合"),
+        ("</join:123456789012345678> を使って", "join を使って"),
+        ("[公式サイト](https://example.com) を見て", "公式サイト を見て"),
+        ("user_name さん", "user_name さん"),
+        ("5 * 3 = 15", "5 * 3 = 15"),
+    ],
+)
+def test_discord_markup_is_not_read(text: str, expected: str) -> None:
+    assert filter_message(text, {}) == expected
