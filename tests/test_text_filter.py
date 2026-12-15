@@ -65,9 +65,10 @@ def test_dictionary_update_is_reflected() -> None:
 
 def test_long_input_is_truncated_before_dictionary() -> None:
     """辞書適用前に切り詰めても、出力は従来通り max_length で切られる"""
-    text = "ab " * 1000
+    # 同じ語だけの繰り返しは3回にまとめられるので、2語を交互に並べる
+    text = "ab cd " * 500
     result = filter_message(text, {"ab": "えー"}, max_length=10)
-    assert result == "えー えー えー え、以下省略"
+    assert result == "えー cd えー c、以下省略"
 
 
 def test_frozenset_dictionary_is_accepted() -> None:
@@ -140,3 +141,33 @@ def test_same_emoji_apart_is_not_merged() -> None:
     """文の間に置いた同じ絵文字は連打ではないので、上限の範囲で読む"""
     assert filter_message("<:w:1>あ<:w:1>い", {}) == "wあwい"
     assert filter_message("今日は☀️です", {}) == "今日は☀️です"
+
+
+@pytest.mark.parametrize("text", ["?????????", "？？？？？？", "!!!!!", "・・・・・・", "?!?!?!", "??? ??? ???", "「？？？」", "?"])
+def test_symbol_only_message_is_not_read(text: str) -> None:
+    assert filter_message(text, {}) is None
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("え??????", "え?"),
+        ("すごい!!! まじ???", "すごい! まじ?"),
+        ("ほんと？？ それな", "ほんと？ それな"),
+        ("本当？ (笑)", "本当？ (笑)"),
+        ("1.5倍", "1.5倍"),
+    ],
+)
+def test_symbol_run_is_collapsed_to_one(text: str, expected: str) -> None:
+    assert filter_message(text, {}) == expected
+
+
+def test_symbol_reading_from_dictionary_still_applies() -> None:
+    # 「？→はてな」のように辞書に登録した記号は読む（辞書の後で記号をまとめるため）
+    assert filter_message("?", {"?": "はてな"}) == "はてな"
+
+
+def test_repeated_unit_and_word_are_limited() -> None:
+    assert filter_message("abababababab", {}) == "ababab"
+    assert filter_message("w w w w w w w w", {}) == "w w w"
+    assert filter_message("草 草 草 草 草", {}) == "草 草 草"

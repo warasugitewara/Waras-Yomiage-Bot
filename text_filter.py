@@ -2,6 +2,7 @@
 
 import functools
 import re
+import unicodedata
 
 from config import get_config
 
@@ -79,6 +80,13 @@ _WHITESPACE_RE = re.compile(r"\s+")
 # 5文字以上連続する同一文字（横方向スパム抑制）
 _REPEAT_RE = re.compile(r"(.)\1{4,}")
 
+# 同じ2〜4文字の並びが5回以上続く（abababab、草w草w草w草w草w）→ 3回に
+_REPEAT_UNIT_RE = re.compile(r"(.{2,4}?)\1{4,}")
+
+# 空白で区切った同じ語が4回以上続く（w w w w、草 草 草 草）→ 3回に
+_REPEAT_WORD_RE = re.compile(r"(?<!\S)(\S+)(?: \1){3,}(?!\S)")
+_WORD_MAX_REPEAT = 3
+
 # ASCII英数字のみの単語（単語境界適用対象の判定用）
 _ASCII_WORD_RE = re.compile(r"^[a-zA-Z0-9]+$")
 
@@ -140,6 +148,46 @@ def _limit_emoji(text: str) -> str:
         return token
 
     return _EMOJI_RE.sub(_replace, text)
+
+
+def _is_symbol(ch: str) -> bool:
+    """句読点・記号（？ ！ ・ … 。 括弧 ~ + = $ ^ など）か。絵文字（So）と長音「ー」は含めない"""
+    cat = unicodedata.category(ch)
+    return cat[0] == "P" or cat in ("Sm", "Sc", "Sk")
+
+
+def _is_bracket(ch: str) -> bool:
+    """括弧・引用符か（「本当？ (笑)」の括弧を消さないよう、記号の連続には数えない）"""
+    return unicodedata.category(ch) in ("Ps", "Pe", "Pi", "Pf")
+
+
+def _collapse_symbol_runs(text: str) -> str:
+    """記号が続いたら（種類が混ざっていても、間が空白だけでも）最初の1つだけ残す。
+
+    例: "?????" → "?"、"！？！？" → "！"、"・・・" → "・"、"え??? ???" → "え?"
+    """
+    out: list[str] = []
+    in_run = False      # 直前に残した記号から、空白しか挟んでいない
+    pending_space = ""  # 記号の連続の途中かもしれない空白（連続が終わったら戻す）
+    for ch in text:
+        if ch.isspace():
+            if in_run:
+                pending_space += ch
+            else:
+                out.append(ch)
+            continue
+        if _is_symbol(ch) and not _is_bracket(ch):
+            if in_run:
+                pending_space = ""
+                continue
+            out.append(ch)
+            in_run = True
+            continue
+        out.append(pending_space)
+        pending_space = ""
+        in_run = False
+        out.append(ch)
+    return "".join(out)
 
 
 @functools.lru_cache(maxsize=32)
@@ -227,11 +275,17 @@ def filter_message(
     # 連続空白を整理（改行もスペースに正規化）
     text = _WHITESPACE_RE.sub(" ", text).strip()
 
-    # 横方向スパム: 同一文字の5連打以上を3文字に圧縮（wwwww→www、！！！！→！！！）
-    text = _REPEAT_RE.sub(lambda m: m.group(1) * 3, text)
+    # 記号の連打（?????、！？！？、・・・）は最初の1つに。辞書の後なので「？→はてな」等の登録は効く
+    text = _collapse_symbol_runs(text)
 
-    # 空になったら無視
-    if not text:
+    # 横方向スパム: 同一文字の5連打以上を3文字に圧縮（wwwww→www）
+    text = _REPEAT_RE.sub(lambda m: m.group(1) * 3, text)
+    # 同じ短い並び・同じ語の繰り返しも3回まで（abababab→ababab、w w w w→w w w）
+    text = _REPEAT_UNIT_RE.sub(lambda m: m.group(1) * 3, text)
+    text = _REPEAT_WORD_RE.sub(lambda m: " ".join([m.group(1)] * _WORD_MAX_REPEAT), text)
+
+    # 空になったら、または記号だけなら読まない（読める文字がないのに記号名を読むのを防ぐ）
+    if not text or all(ch.isspace() or _is_symbol(ch) for ch in text):
         return None
 
     # 長文カット
