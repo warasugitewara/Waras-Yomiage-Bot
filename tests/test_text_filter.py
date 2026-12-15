@@ -86,3 +86,29 @@ def test_word_dict_items_cache_is_invalidated(tmp_path: Path, monkeypatch: pytes
     assert wd.items(1) == frozenset({("dog", "いぬ")})
     wd.import_dict(1, {"x": "えっくす"}, replace=True)
     assert wd.items(1) == frozenset({("x", "えっくす")})
+
+
+def test_case_variants_resolve_deterministically() -> None:
+    """大文字小文字だけ違う語は、書いたとおりの語を優先し、それ以外は並び順で決める（起動ごとに変わらない）"""
+    d = {"ABC": "エービーシー", "abc": "あびし"}
+    assert filter_message("ABC", d) == "エービーシー"
+    assert filter_message("abc", d) == "あびし"
+    assert filter_message("Abc", d) == "エービーシー"  # sorted で "ABC" が先
+
+
+def test_case_variants_same_reading_regardless_of_hash_seed() -> None:
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    code = "from text_filter import filter_message; print(filter_message('Abc abc ABC', {'ABC': 'X', 'abc': 'Y', 'aBc': 'Z'}))"
+    results = set()
+    for seed in ("1", "2", "3", "4"):
+        env = {**os.environ, "PYTHONHASHSEED": seed}
+        out = subprocess.run(
+            [sys.executable, "-c", code], env=env, cwd=Path(__file__).parent.parent,
+            capture_output=True, text=True, check=True,
+        )
+        results.add(out.stdout.strip())
+    assert results == {"X Y X"}
