@@ -77,11 +77,11 @@ _EMOJI_MAX = 3
 # 連続する改行・空白を1つに
 _WHITESPACE_RE = re.compile(r"\s+")
 
-# 5文字以上連続する同一文字（横方向スパム抑制）
-_REPEAT_RE = re.compile(r"(.)\1{4,}")
+# 5文字以上連続する同一文字（横方向スパム抑制）。数字は桁が変わるので縮めない（100000円 → 1000円 にしない）
+_REPEAT_RE = re.compile(r"(\D)\1{4,}")
 
 # 同じ2〜4文字の並びが5回以上続く（abababab、草w草w草w草w草w）→ 3回に
-_REPEAT_UNIT_RE = re.compile(r"(.{2,4}?)\1{4,}")
+_REPEAT_UNIT_RE = re.compile(r"(\D{2,4}?)\1{4,}")
 
 # 空白で区切った同じ語が4回以上続く（w w w w、草 草 草 草）→ 3回に
 _REPEAT_WORD_RE = re.compile(r"(?<!\S)(\S+)(?: \1){3,}(?!\S)")

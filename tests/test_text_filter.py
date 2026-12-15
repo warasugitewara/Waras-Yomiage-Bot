@@ -171,3 +171,8 @@ def test_repeated_unit_and_word_are_limited() -> None:
     assert filter_message("abababababab", {}) == "ababab"
     assert filter_message("w w w w w w w w", {}) == "w w w"
     assert filter_message("草 草 草 草 草", {}) == "草 草 草"
+
+
+@pytest.mark.parametrize("text", ["100000円", "1000000円", "1212121212", "2026年 10000000人"])
+def test_digits_are_not_shortened(text: str) -> None:
+    assert filter_message(text, {}) == text
