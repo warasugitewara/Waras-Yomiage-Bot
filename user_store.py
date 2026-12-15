@@ -36,7 +36,10 @@ class UserVoiceStore:
         return self._data.get(str(user_id), self.default_speaker)
 
     def set(self, user_id: int, speaker_id: int) -> None:
-        self._data[str(user_id)] = speaker_id
+        key = str(user_id)
+        if self._data.get(key) == speaker_id:
+            return  # 変更がなければ保存しない（バックアップの世代を無駄に送らない）
+        self._data[key] = speaker_id
         self._save()
 
     def reset(self, user_id: int) -> bool:

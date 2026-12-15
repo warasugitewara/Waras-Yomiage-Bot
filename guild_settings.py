@@ -87,6 +87,8 @@ class GuildSettingsStore:
 
     def set_autojoin(self, guild_id: int, vc_id: int, text_id: int) -> None:
         """自動参加 VC を登録（既存なら読み上げ先を上書き）"""
+        if self.autojoin_text(guild_id, vc_id) == text_id:
+            return  # 変更がなければ保存しない（バックアップの世代を無駄に送らない）
         self._get(guild_id).autojoin[vc_id] = text_id
         self._save()
 
@@ -148,6 +150,8 @@ class GuildSettingsStore:
     # ---- 名前読み上げ ----
 
     def set_read_name(self, guild_id: int, enabled: bool) -> None:
+        if self.read_name(guild_id) == enabled:
+            return  # 変更がなければ保存しない（バックアップの世代を無駄に送らない）
         self._get(guild_id).read_name = enabled
         self._prune(guild_id)
         self._save()

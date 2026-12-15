@@ -105,6 +105,8 @@ class WordDict:
         return self._data.setdefault(guild_id, {})
 
     def add(self, guild_id: int, word: str, reading: str) -> None:
+        if self._data.get(guild_id, {}).get(word) == reading:
+            return  # 変更がなければ保存しない（バックアップの世代を無駄に送らない）
         self._guild_dict(guild_id)[word] = reading
         self._save()
 
