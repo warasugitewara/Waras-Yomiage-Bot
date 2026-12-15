@@ -62,8 +62,16 @@ _INLINE_CODE_RE = re.compile(r"`([^`]+)`")
 # Discord メンション (<@123>, <@!123>, <#123>, <@&123>)
 _MENTION_RE = re.compile(r"<(?:@[!&]?|#)\d+>")
 
-# カスタム絵文字 <:name:id> <a:name:id>
-_EMOJI_RE = re.compile(r"<a?:\w+:\d+>")
+# 絵文字: カスタム絵文字 <:name:id> <a:name:id>（group 1 が名前）か、Unicode の絵文字
+# （肌の色・異体字セレクタ・ZWJ でつないだ合成絵文字は1つとして扱う）
+_EMOJI_BASE = "[\U0001F000-\U0001FAFF\u2600-\u27BF\u2B00-\u2BFF\u2300-\u23FF]"
+_EMOJI_MOD = "[\uFE0F\U0001F3FB-\U0001F3FF]*"
+_EMOJI_RE = re.compile(
+    rf"<a?:(\w+):\d+>|{_EMOJI_BASE}{_EMOJI_MOD}(?:\u200D{_EMOJI_BASE}{_EMOJI_MOD})*"
+)
+
+# 1メッセージで読む絵文字の上限（これを超えた分は読まない）
+_EMOJI_MAX = 3
 
 # 連続する改行・空白を1つに
 _WHITESPACE_RE = re.compile(r"\s+")
@@ -108,6 +116,30 @@ def _collapse_repeated_lines(text: str) -> str:
         if count <= _LINE_MAX_REPEAT:
             result.append(stripped)   # stripped を使って余分な空白も除去
     return " ".join(result)           # 改行ではなく半角スペースで連結
+
+
+def _limit_emoji(text: str) -> str:
+    """絵文字の連打で同じ名前を何度も読まないようにする。
+
+    - 同じ絵文字が続いたら（間が空白だけでも）1つにまとめる
+    - 1メッセージで読む絵文字は _EMOJI_MAX 個まで（それ以降は読まない）
+    カスタム絵文字は名前に置き換え、Unicode の絵文字はそのまま残す。
+    """
+    kept = 0
+    prev: str | None = None
+    prev_end = 0
+
+    def _replace(m: re.Match[str]) -> str:
+        nonlocal kept, prev, prev_end
+        token = m.group(0) if m.group(1) is None else m.group(1)
+        consecutive = prev == token and not text[prev_end:m.start()].strip()
+        prev, prev_end = token, m.end()
+        if consecutive or kept >= _EMOJI_MAX:
+            return ""
+        kept += 1
+        return token
+
+    return _EMOJI_RE.sub(_replace, text)
 
 
 @functools.lru_cache(maxsize=32)
@@ -170,8 +202,8 @@ def filter_message(
     # メンションを除去
     text = _MENTION_RE.sub("", text)
 
-    # カスタム絵文字をコロン付き名前に（例: <:smile:123> → smile）
-    text = _EMOJI_RE.sub(lambda m: m.group(0).split(":")[1], text)
+    # 絵文字の連打を抑える（カスタム絵文字は名前で読む。例: <:smile:123> → smile）
+    text = _limit_emoji(text)
 
     # 読み替え辞書を適用（大文字小文字区別なし）
     if word_dict:

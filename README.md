@@ -579,6 +579,7 @@ UPTIME_KUMA_PUSH_URL=https://your-uptime-kuma/api/push/TOKEN?status=up&msg=OK&pi
 | URL 分類 | URL → サービス名に置換（例: `GitHubリンク`、`YouTubeリンク`、`URLリンク`）。`.env` の `CUSTOM_URL_LABELS` で独自ドメインのラベルを追加可能（例: `example.com=例のURL,foo.org=フーのURL`。サブドメインも対象） |
 | メンション除去 | `@user`・`#channel`・ロールメンションを除去 |
 | カスタム絵文字 | `<:smile:123>` → `smile` に変換 |
+| 絵文字の連打 | 同じ絵文字が続いたら1回だけ読み、1メッセージで読む絵文字は **3つまで**（`<:smile:1>` ×10 → `smile`） |
 | 読み替え辞書 | サーバーごとの辞書を適用（ASCII 単語は単語境界マッチ） |
 | 縦方向スパム圧縮 | 同じ行が改行で **3行以上連続** する場合に最大3行に圧縮 |
 | 改行正規化 | 改行（`\n`）を **半角スペース1つ** として扱う（遅延防止） |

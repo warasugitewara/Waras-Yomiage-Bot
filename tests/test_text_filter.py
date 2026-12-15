@@ -112,3 +112,31 @@ def test_case_variants_same_reading_regardless_of_hash_seed() -> None:
         )
         results.add(out.stdout.strip())
     assert results == {"X Y X"}
+
+
+def test_repeated_custom_emoji_is_read_once() -> None:
+    """同じカスタム絵文字の連打（間に空白があっても）は1回だけ読む"""
+    assert filter_message("<:smile:1>" * 10, {}) == "smile"
+    assert filter_message(" ".join(["<a:party_parrot:2>"] * 10), {}) == "party_parrot"
+    assert filter_message("やった<:smile:1><:smile:1><:smile:1>", {}) == "やったsmile"
+
+
+def test_repeated_unicode_emoji_is_collapsed() -> None:
+    """Unicode の絵文字の連打も1つにまとめる（肌の色や ZWJ の合成絵文字も1つとして数える）"""
+    assert filter_message("😂😂😂😂😂😂", {}) == "😂"
+    assert filter_message("😂 😂 😂 😂", {}) == "😂"
+    assert filter_message("👍🏻👍🏻👍🏻👍🏻", {}) == "👍🏻"
+    family = "👨‍👩‍👧"
+    assert filter_message(family * 3, {}) == family
+
+
+def test_emoji_per_message_is_limited() -> None:
+    """違う絵文字を並べても、1メッセージで読むのは3つまで"""
+    assert filter_message("おはよう<:a:1><:b:2><:c:3><:d:4><:e:5>", {}) == "おはようabc"
+    assert filter_message("🍣🍜🍙🍤🍱", {}) == "🍣🍜🍙"
+
+
+def test_same_emoji_apart_is_not_merged() -> None:
+    """文の間に置いた同じ絵文字は連打ではないので、上限の範囲で読む"""
+    assert filter_message("<:w:1>あ<:w:1>い", {}) == "wあwい"
+    assert filter_message("今日は☀️です", {}) == "今日は☀️です"
