@@ -3,7 +3,7 @@
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Any, cast
 
 import discord
 import pytest
@@ -621,3 +621,68 @@ async def test_join_timeout_says_it_timed_out(tmp_path: Path, monkeypatch: pytes
     assert ctx.sent == ["⚠️ VC への接続がタイムアウトしました。しばらくしてからもう一度お試しください。"]
     assert notified == []
     await cog.cog_unload()
+
+
+# ---- owner export_users（prefix）はチャンネルに全ユーザーの ID を出さない
+
+
+class _ExportUser:
+    def __init__(self, fail: bool = False) -> None:
+        self.id = 1
+        self.fail = fail
+        self.dms: list[tuple[str, object]] = []
+
+    async def send(self, msg: str, *, file: object = None) -> None:
+        if self.fail:
+            raise discord.Forbidden(cast(Any, SimpleNamespace(status=403, reason="Forbidden")), "Cannot send messages to this user")
+        self.dms.append((msg, file))
+
+
+class _ExportCtx(commands.Context):
+    """export_users の送り先を記録する Context（チャンネルへの送信は sent に残す）"""
+
+    def __init__(self, guild: object, author: _ExportUser) -> None:
+        self._guild = guild
+        self._author = author
+        self.sent: list[tuple[str, object]] = []
+
+    @property
+    def guild(self) -> Any:  # type: ignore[override]
+        return self._guild
+
+    @property
+    def author(self) -> Any:  # type: ignore[override]
+        return self._author
+
+    async def send(self, content: Any = None, **kwargs: Any) -> Any:  # type: ignore[override]
+        self.sent.append((content, kwargs.get("file")))
+
+
+def _export_owner() -> Owner:
+    store = SimpleNamespace(export_all=lambda: {"111": 3, "222": 8})
+    return Owner(cast("YomiageBot", SimpleNamespace(user_voice_store=store, owner_ids=frozenset({1}))))
+
+
+async def test_export_users_in_guild_goes_to_dm() -> None:
+    user = _ExportUser()
+    ctx = _ExportCtx(SimpleNamespace(id=1), user)
+    await _export_owner()._export_users(ctx)
+    assert len(user.dms) == 1 and isinstance(user.dms[0][1], discord.File)
+    # チャンネルにはファイルを出さず、DM に送ったことだけを伝える
+    assert ctx.sent == [("📤 エクスポートしたファイルを DM で送りました。", None)]
+
+
+async def test_export_users_dm_closed_posts_nothing_to_channel() -> None:
+    user = _ExportUser(fail=True)
+    ctx = _ExportCtx(SimpleNamespace(id=1), user)
+    await _export_owner()._export_users(ctx)
+    assert user.dms == []
+    assert ctx.sent == [("⚠️ DM を送れませんでした。サーバーメンバーからの DM を許可してから、もう一度実行してください。", None)]
+
+
+async def test_export_users_in_dm_replies_there() -> None:
+    user = _ExportUser()
+    ctx = _ExportCtx(None, user)
+    await _export_owner()._export_users(ctx)
+    assert user.dms == []
+    assert len(ctx.sent) == 1 and isinstance(ctx.sent[0][1], discord.File)
