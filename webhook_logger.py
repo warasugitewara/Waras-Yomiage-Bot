@@ -54,7 +54,9 @@ class WebhookLogger:
             await self._session.close()
 
     def _is_cooling_down(self, level: str, title: str) -> bool:
-        return time.monotonic() - self._cooldowns.get((level, title), 0.0) < self._cooldown_secs
+        last = self._cooldowns.get((level, title))
+        # 未送信なら常に送る（起動直後は monotonic() が 30 秒未満のことがあるため 0.0 を既定値にしない）
+        return last is not None and time.monotonic() - last < self._cooldown_secs
 
     def _mark_sent(self, level: str, title: str) -> None:
         self._cooldowns[(level, title)] = time.monotonic()

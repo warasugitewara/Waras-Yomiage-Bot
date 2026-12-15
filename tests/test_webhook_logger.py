@@ -2,9 +2,11 @@
 
 from typing import Any
 
+import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 
+import webhook_logger
 from webhook_logger import WebhookLogger
 
 
@@ -78,6 +80,19 @@ async def test_embed_contents_are_truncated() -> None:
         assert names == ["📋 トレースバック", "🔍 コンテキスト"]
         assert "RuntimeError: boom" in embed["fields"][0]["value"]
         assert len(embed["fields"][1]["value"]) == 1024
+    finally:
+        await logger.close()
+        await server.close()
+
+
+async def test_first_send_right_after_boot_is_not_skipped(monkeypatch: pytest.MonkeyPatch) -> None:
+    # 起動直後のマシンでは time.monotonic() が 30 秒未満になる（CI の新しい VM など）
+    monkeypatch.setattr(webhook_logger.time, "monotonic", lambda: 5.0)
+    server, received = await _server([204])
+    logger = _logger(str(server.make_url("/hook")))
+    try:
+        await logger.send("error", "起動直後の通知")
+        assert len(received) == 1
     finally:
         await logger.close()
         await server.close()
