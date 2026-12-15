@@ -77,9 +77,11 @@ class ChannelStore:
         return self._data.get(guild_id, set())
 
     def clear(self, guild_id: int):
-        """ギルドの全チャンネルをクリア（/leave 時）"""
-        self._data.pop(guild_id, None)
-        self._save()
+        """ギルドの全チャンネルをクリア（/leave 時）。登録がなければ保存しない"""
+        # 退出のたびに中身の同じファイルを保存すると、バックアップ（.bak1〜3）が
+        # 同じ内容で押し出され、壊れたときに戻せる世代がなくなる
+        if self._data.pop(guild_id, None) is not None:
+            self._save()
 
     def is_watched(self, guild_id: int, channel_id: int) -> bool:
         return channel_id in self._data.get(guild_id, set())

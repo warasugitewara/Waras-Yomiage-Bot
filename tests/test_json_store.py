@@ -57,3 +57,21 @@ def test_validate_dict() -> None:
 
 def test_validate_users_rejects_bool() -> None:
     assert _validate_users({"1": True}) is None
+
+
+def test_channel_clear_without_entries_keeps_backups(tmp_path: Path) -> None:
+    """登録のないギルドの clear（/leave のたびに呼ばれる）で保存せず、バックアップを押し出さない"""
+    from channel_store import ChannelStore
+
+    path = tmp_path / "channels.json"
+    store = ChannelStore(path)
+    store.add(1, 10)
+    store.add(1, 11)
+    backup = path.with_suffix(".bak1").read_text(encoding="utf-8")
+
+    store.clear(2)
+    assert path.with_suffix(".bak1").read_text(encoding="utf-8") == backup
+    assert not path.with_suffix(".bak2").exists()
+
+    store.clear(1)
+    assert ChannelStore(path).get(1) == set()
