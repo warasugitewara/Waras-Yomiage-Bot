@@ -446,6 +446,9 @@ class TTS(GuildOnlyCog):
     ):
         # Bot 自身の切断は _TrackedVoiceClient.cleanup で片付ける（再接続中の一時的な退出と区別するため）
         if member.bot:
+            me = self.bot.user
+            if me is not None and member.id == me.id:
+                self._on_self_moved(member.guild, before, after)
             return
         guild = member.guild
         vc = _voice_client(guild)
@@ -464,6 +467,24 @@ class TTS(GuildOnlyCog):
             non_bots = [m for m in bot_channel.members if not m.bot]
             if not non_bots:
                 self._schedule_auto_leave(guild.id)
+
+    def _on_self_moved(
+        self,
+        guild: discord.Guild,
+        before: discord.VoiceState,
+        after: discord.VoiceState,
+    ) -> None:
+        """Bot 自身が別の VC に移されたとき、移動先に人がいなければ人が退室したときと同じく自動退出する"""
+        # 切断（after なし）・再接続（before なし）は移動ではない
+        if before.channel is None or after.channel is None or before.channel == after.channel:
+            return
+        if _voice_client(guild) is None:
+            return
+        if any(not m.bot for m in after.channel.members):
+            # 人のいる VC に移されたら、移動元で予約した自動退出は取り消す
+            self._cancel_auto_leave(guild.id)
+        else:
+            self._schedule_auto_leave(guild.id)
 
     async def _maybe_autojoin(
         self,

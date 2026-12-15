@@ -1,5 +1,6 @@
 """レビュー報告書 R-1 / R-2 / R-3 の回帰テスト"""
 
+import asyncio
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from types import SimpleNamespace
@@ -686,3 +687,90 @@ async def test_export_users_in_dm_replies_there() -> None:
     await _export_owner()._export_users(ctx)
     assert user.dms == []
     assert len(ctx.sent) == 1 and isinstance(ctx.sent[0][1], discord.File)
+
+
+# ---- 空の VC に移されたときの自動退出
+
+
+def _move_fixture(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple["tts_mod.TTS", Any, list[str], Callable[[list[Any]], Any]]:
+    """Bot（id=99）が VC に接続している TTS と、VC・メンバーを作る関数を用意する"""
+    import channel_store
+    from bot import YomiageBot
+
+    monkeypatch.setattr(channel_store, "_CHANNELS_FILE", tmp_path / "channels.json")
+    guild = SimpleNamespace(id=1)
+    events: list[str] = []
+
+    async def disconnect(**_kwargs: object) -> None:
+        events.append("disconnect")
+
+    vc = SimpleNamespace(channel=None, disconnect=disconnect)
+    bot = SimpleNamespace(
+        user_voice_store=SimpleNamespace(get=lambda _uid: 3), word_dict=None, guild_settings=None,
+        user=SimpleNamespace(id=99), get_guild=lambda _gid: guild,
+    )
+    cog = tts_mod.TTS(cast(YomiageBot, bot))
+    cog.channel_store.add(1, 10)
+    monkeypatch.setattr(tts_mod, "_voice_client", lambda _g: vc)
+
+    def channel(members: list[Any]) -> Any:
+        return SimpleNamespace(members=members)
+
+    return cog, SimpleNamespace(guild=guild, vc=vc), events, channel
+
+
+def _state(channel: Any) -> discord.VoiceState:
+    return cast(discord.VoiceState, SimpleNamespace(channel=channel))
+
+
+async def test_moved_to_empty_vc_leaves_like_when_everyone_left(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Bot が人のいない VC に移されたら、人が全員退室したときと同じく自動退出して後片付けする"""
+    cog, env, events, channel = _move_fixture(tmp_path, monkeypatch)
+    me = cast(discord.Member, SimpleNamespace(id=99, bot=True, guild=env.guild))
+    human = SimpleNamespace(bot=False)
+    empty = channel([me])
+    env.vc.channel = empty
+
+    await cog.on_voice_state_update(me, _state(channel([human])), _state(empty))
+    task = cog._auto_leave_tasks[1]
+    real_sleep = asyncio.sleep
+    monkeypatch.setattr(tts_mod.asyncio, "sleep", lambda _s: real_sleep(0))
+    await task
+    assert events == ["disconnect"]
+    assert not cog.channel_store.is_watched(1, 10)
+    await cog.cog_unload()
+
+
+async def test_moved_to_vc_with_people_cancels_auto_leave(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cog, env, _events, channel = _move_fixture(tmp_path, monkeypatch)
+    me = cast(discord.Member, SimpleNamespace(id=99, bot=True, guild=env.guild))
+    human = SimpleNamespace(bot=False)
+    empty, occupied = channel([me]), channel([me, human])
+
+    await cog.on_voice_state_update(me, _state(occupied), _state(empty))
+    assert 1 in cog._auto_leave_tasks
+    await cog.on_voice_state_update(me, _state(empty), _state(occupied))
+    assert 1 not in cog._auto_leave_tasks
+    await cog.cog_unload()
+
+
+async def test_reconnect_and_other_bots_do_not_schedule_auto_leave(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """再接続（いったん抜けて入り直す）や、ほかの Bot の移動では自動退出を予約しない"""
+    cog, env, _events, channel = _move_fixture(tmp_path, monkeypatch)
+    me = cast(discord.Member, SimpleNamespace(id=99, bot=True, guild=env.guild))
+    other_bot = cast(discord.Member, SimpleNamespace(id=50, bot=True, guild=env.guild))
+    empty = channel([me])
+
+    await cog.on_voice_state_update(me, _state(empty), _state(None))
+    await cog.on_voice_state_update(me, _state(None), _state(empty))
+    await cog.on_voice_state_update(other_bot, _state(channel([])), _state(empty))
+    assert cog._auto_leave_tasks == {}
+    await cog.cog_unload()
