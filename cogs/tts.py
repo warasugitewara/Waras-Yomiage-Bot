@@ -264,6 +264,10 @@ class TTS(GuildOnlyCog):
         except discord.ClientException as e:
             await ctx.send(f"⚠️ VC への接続に失敗しました: {e}")
             return
+        except TimeoutError:
+            # TimeoutError は文言が空のため、汎用メッセージだと理由が伝わらない
+            await ctx.send("⚠️ VC への接続がタイムアウトしました。しばらくしてからもう一度お試しください。")
+            return
         except Exception as e:
             print(f"[JOIN ERROR] {e!r}")
             await ctx.send(f"⚠️ 予期しないエラーが発生しました: {e}")

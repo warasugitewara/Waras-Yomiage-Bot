@@ -611,3 +611,13 @@ async def test_join_unexpected_error_is_notified(tmp_path: Path, monkeypatch: py
     assert notified == [("error", "VC 参加エラー")]
     assert not cog.channel_store.is_watched(1, 10)
     await cog.cog_unload()
+
+
+async def test_join_timeout_says_it_timed_out(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """接続タイムアウトは文言が空のため、タイムアウトしたと伝える（運用者への通知はしない）"""
+    cog, ctx, notified = _join_fixture(tmp_path, monkeypatch, TimeoutError())
+    join = cast(Callable[..., Awaitable[None]], tts_mod.TTS.join.callback)
+    await join(cog, ctx)
+    assert ctx.sent == ["⚠️ VC への接続がタイムアウトしました。しばらくしてからもう一度お試しください。"]
+    assert notified == []
+    await cog.cog_unload()
