@@ -176,3 +176,24 @@ def test_repeated_unit_and_word_are_limited() -> None:
 @pytest.mark.parametrize("text", ["100000円", "1000000円", "1212121212", "2026年 10000000人"])
 def test_digits_are_not_shortened(text: str) -> None:
     assert filter_message(text, {}) == text
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("**重要** と __下線__ と ~~取り消し~~", "重要 と 下線 と 取り消し"),
+        ("*斜体* と _斜体_", "斜体 と 斜体"),
+        ("# 見出し", "見出し"),
+        ("-# 小さい文字", "小さい文字"),
+        ("> 引用です", "引用です"),
+        (">>> 複数行\n引用", "複数行 引用"),
+        ("- 箇条書き\n- 二つめ", "箇条書き 二つめ"),
+        ("<t:1765800000:R> に集合", "日時 に集合"),
+        ("</join:123456789012345678> を使って", "join を使って"),
+        ("[公式サイト](https://example.com) を見て", "公式サイト を見て"),
+        ("user_name さん", "user_name さん"),
+        ("5 * 3 = 15", "5 * 3 = 15"),
+    ],
+)
+def test_discord_markup_is_not_read(text: str, expected: str) -> None:
+    assert filter_message(text, {}) == expected

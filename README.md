@@ -577,6 +577,7 @@ UPTIME_KUMA_PUSH_URL=https://your-uptime-kuma/api/push/TOKEN?status=up&msg=OK&pi
 | 処理 | 内容 |
 |---|---|
 | URL 分類 | URL → サービス名に置換（例: `GitHubリンク`、`YouTubeリンク`、`URLリンク`）。`.env` の `CUSTOM_URL_LABELS` で独自ドメインのラベルを追加可能（例: `example.com=例のURL,foo.org=フーのURL`。サブドメインも対象） |
+| Discord の書式 | 見出し `#`・小さい文字 `-#`・引用 `>`・箇条書き `-`・強調 `**` `__` `~~` `*` `_` の記号を外して中身を読む。タイムスタンプ `<t:…>` は「日時」、コマンドのメンション `</join:…>` は `join`、埋め込みリンク `[文字](URL)` は文字だけ読む |
 | メンション除去 | `@user`・`#channel`・ロールメンションを除去 |
 | カスタム絵文字 | `<:smile:123>` → `smile` に変換 |
 | 絵文字の連打 | 同じ絵文字が続いたら1回だけ読み、1メッセージで読む絵文字は **3つまで**（`<:smile:1>` ×10 → `smile`） |

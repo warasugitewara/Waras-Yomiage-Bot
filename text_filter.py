@@ -60,6 +60,21 @@ _CODEBLOCK_RE = re.compile(r"```.*?```", re.DOTALL)
 # インラインコード `...` （バッククォートのみ除去して中身は読む）
 _INLINE_CODE_RE = re.compile(r"`([^`]+)`")
 
+# Discord のタイムスタンプ <t:1765800000:R>（数字の羅列を読まないよう「日時」と読む）
+_TIMESTAMP_RE = re.compile(r"<t:-?\d+(?::[tTdDfFsSR])?>")
+
+# スラッシュコマンドのメンション </join:123> </config set:123>（コマンド名だけ読む）
+_COMMAND_MENTION_RE = re.compile(r"</([^:<>]+):\d+>")
+
+# 埋め込みリンク [文字](https://...) と <https://...>（リンク文字だけ読む）
+_MASKED_LINK_RE = re.compile(r"\[([^\]\n]+)\]\(<?https?://[^\s)>]+>?\)")
+
+# 行頭の書式: 見出し # ## ###、小さい文字 -#、引用 > >>>、箇条書き - *
+_LINE_MARKUP_RE = re.compile(r"^[ \t]*(?:#{1,3}|-#|>>>|>|[-*])[ \t]+", re.MULTILINE)
+
+# 強調の記号 **太字** __下線__ ~~取り消し~~ *斜体* _斜体_（記号だけ外して中身は読む）
+_EMPHASIS_RE = re.compile(r"\*\*(.+?)\*\*|__(.+?)__|~~(.+?)~~|\*(?!\s)(.+?)(?<!\s)\*|(?<!\w)_(?!\s)(.+?)(?<!\s)_(?!\w)")
+
 # Discord メンション (<@123>, <@!123>, <#123>, <@&123>)
 _MENTION_RE = re.compile(r"<(?:@[!&]?|#)\d+>")
 
@@ -243,6 +258,13 @@ def filter_message(
     text = _CODEBLOCK_RE.sub("", text)
     # インラインコードはバッククォートだけ外して中身は読む
     text = _INLINE_CODE_RE.sub(lambda m: m.group(1), text)
+
+    # Discord の書式: タイムスタンプ・コマンドのメンション・埋め込みリンク・見出しや強調の記号
+    text = _TIMESTAMP_RE.sub("日時", text)
+    text = _COMMAND_MENTION_RE.sub(lambda m: m.group(1), text)
+    text = _MASKED_LINK_RE.sub(lambda m: m.group(1), text)
+    text = _LINE_MARKUP_RE.sub("", text)
+    text = _EMPHASIS_RE.sub(lambda m: next(g for g in m.groups() if g is not None), text)
 
     # URL をサービス名に置換（GitHub/YouTube 等は識別、その他は「URLリンク」）
     text = _URL_RE.sub(_classify_url, text)
