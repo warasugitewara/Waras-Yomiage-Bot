@@ -10,7 +10,15 @@ from typing import TypeVar
 
 _BACKUP_COUNT = 3
 
+# 永続データの保存先（リポジトリ直下の data/）
+DATA_DIR = Path(__file__).parent / "data"
+
 T = TypeVar("T")
+
+
+def is_int(v: object) -> bool:
+    """JSON 由来の値が整数か（bool は int のサブクラスなので除外する）"""
+    return isinstance(v, int) and not isinstance(v, bool)
 
 
 def _backup_path(path: Path, i: int) -> Path:
