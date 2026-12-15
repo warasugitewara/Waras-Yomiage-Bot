@@ -246,6 +246,8 @@ async def main():
     except Exception as e:
         # setup_hook 失敗・接続エラーなど起動できなかった場合に通知
         await bot.webhook.send("error", "Bot 起動失敗 / 予期しない終了", exc=e)
+        # close() で閉じた後の通知で開き直したセッションを閉じる（終了時の Unclosed client session 警告を防ぐ）
+        await bot.webhook.close()
         raise
 
 

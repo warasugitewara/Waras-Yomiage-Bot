@@ -561,3 +561,53 @@ async def test_myvoice_info_shows_effective_voice() -> None:
     assert "ずんだもん / ノーマル" in ctx.sent[0] and "VOICEVOX:ずんだもん" in ctx.sent[0]
     assert "No.7" not in ctx.sent[0] and "`29`" in ctx.sent[0]
     await cog.cog_unload()
+
+
+# ---- /join の接続失敗
+
+
+def _join_fixture(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> tuple["tts_mod.TTS", "_FakeCtx", list[tuple[str, str]]]:
+    """_join_vc が error を送出する状態の TTS と、/join を実行するユーザーの Context を作る"""
+    import channel_store
+    from bot import YomiageBot
+
+    monkeypatch.setattr(channel_store, "_CHANNELS_FILE", tmp_path / "channels.json")
+
+    notified: list[tuple[str, str]] = []
+
+    async def webhook_send(level: str, title: str, *_args: object, **_kwargs: object) -> None:
+        notified.append((level, title))
+
+    bot = SimpleNamespace(
+        user_voice_store=SimpleNamespace(get=lambda _uid: 3), word_dict=None, guild_settings=None,
+        webhook=SimpleNamespace(send=webhook_send),
+    )
+    cog = tts_mod.TTS(cast(YomiageBot, bot))
+
+    async def failing_join(_channel: object) -> object:
+        raise error
+
+    monkeypatch.setattr(cog, "_join_vc", failing_join)
+    guild = SimpleNamespace(id=1)
+    voice_channel = SimpleNamespace(id=20, guild=guild)
+    # join は ctx.author が discord.Member かどうかで VC を調べるため、本物の Member を最小限で作る
+    author = discord.Member.__new__(discord.Member)
+    author._user = SimpleNamespace(id=7)  # type: ignore[assignment]
+    author.guild = SimpleNamespace(_voice_state_for=lambda _uid: SimpleNamespace(channel=voice_channel))  # type: ignore[assignment]
+    ctx = _FakeCtx(guild, author)
+    ctx.interaction = None  # type: ignore[attr-defined]
+    ctx.channel = SimpleNamespace(id=10)  # type: ignore[attr-defined]
+    return cog, ctx, notified
+
+
+async def test_join_unexpected_error_is_notified(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """/join の想定外のエラーは利用者に伝えたうえで運用者にも通知する"""
+    cog, ctx, notified = _join_fixture(tmp_path, monkeypatch, RuntimeError("boom"))
+    join = cast(Callable[..., Awaitable[None]], tts_mod.TTS.join.callback)
+    await join(cog, ctx)
+    assert ctx.sent == ["⚠️ 予期しないエラーが発生しました: boom"]
+    assert notified == [("error", "VC 参加エラー")]
+    assert not cog.channel_store.is_watched(1, 10)
+    await cog.cog_unload()

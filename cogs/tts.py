@@ -265,7 +265,12 @@ class TTS(GuildOnlyCog):
             await ctx.send(f"⚠️ VC への接続に失敗しました: {e}")
             return
         except Exception as e:
+            print(f"[JOIN ERROR] {e!r}")
             await ctx.send(f"⚠️ 予期しないエラーが発生しました: {e}")
+            await self.bot.webhook.send(
+                "error", "VC 参加エラー", exc=e,
+                context={"guild_id": str(guild.id), "channel_id": str(voice_channel.id)},
+            )
             return
 
         self.channel_store.add(guild.id, ctx.channel.id)
