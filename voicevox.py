@@ -71,7 +71,7 @@ class VoicevoxClient:
         for attempt in range(retries + 1):
             try:
                 async with session.request(method, url, timeout=to, **kwargs) as resp:
-                    if resp.status != 200:
+                    if not 200 <= resp.status < 300:
                         if resp.status >= 500:
                             # 5xx は一時的とみなして再試行（合成では再試行しない）
                             if retry_on_server_error and attempt < retries:
@@ -135,6 +135,22 @@ class VoicevoxClient:
             timeout=30,
             retry_on_timeout=False,
             retry_on_server_error=False,
+        )
+
+    async def initialize_speaker(self, speaker: int) -> None:
+        """声のモデルを ENGINE に読み込ませる（読み込み済みなら ENGINE は何もしない）。
+
+        VOICEVOX はその声で初めて合成するときにモデルを読み込むため、先に呼んでおくと
+        最初の読み上げの待ち時間が減る。合成と違い急がないので再試行はしない。
+        """
+        await self._request(
+            "POST",
+            "/initialize_speaker",
+            params={"speaker": speaker, "skip_reinit": "true"},
+            timeout=60,
+            retry_on_timeout=False,
+            retry_on_server_error=False,
+            max_retries=0,
         )
 
     async def get_speakers(self) -> list[dict]:

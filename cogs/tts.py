@@ -221,6 +221,7 @@ class TTS(GuildOnlyCog):
             vc = tracked
 
         self.playback.ensure_workers(guild_id)
+        self._preload_voices(voice_channel.members)
         return vc, True
 
     def _enqueue(self, guild_id: int, text: str, speaker_id: int):
@@ -230,6 +231,12 @@ class TTS(GuildOnlyCog):
     def _enqueue_announce(self, guild_id: int, text: str):
         """システムアナウンス（入退室など）をデフォルトスピーカーで積む"""
         self._enqueue(guild_id, text, self.default_speaker)
+
+    def _preload_voices(self, members: "list[discord.Member]") -> None:
+        """VC にいる人の声のモデルを ENGINE に先読みさせる（最初の発言で読み込みを待たないように）"""
+        if not self._config.preload_speakers:
+            return
+        self.synthesizer.preload(self._effective_speaker(m.id) for m in members if not m.bot)
 
     def _effective_speaker(self, user_id: int) -> int:
         """ユーザーのボイス設定を返す。運用者が ALLOWED_SPEAKERS で外した ID ならデフォルトに戻す"""
@@ -462,6 +469,7 @@ class TTS(GuildOnlyCog):
         if before.channel != bot_channel and after.channel == bot_channel:
             self._cancel_auto_leave(guild.id)
             self._enqueue_announce(guild.id, f"{name}さんが入室しました")
+            self._preload_voices([member])
         elif before.channel == bot_channel and after.channel != bot_channel:
             self._enqueue_announce(guild.id, f"{name}さんが退室しました")
             non_bots = [m for m in bot_channel.members if not m.bot]

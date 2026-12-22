@@ -308,3 +308,16 @@ async def test_read_name_prefixes_name_except_consecutive(
         "ごはん",
         f"{long_name[:tts_mod._NAME_MAX_LEN]}さん、やあ",
     ]
+
+
+def test_preload_voices_of_people_in_vc(cog: TTS, monkeypatch: pytest.MonkeyPatch) -> None:
+    """VC にいる人（Bot 以外）の声を先読みに回す。PRELOAD_SPEAKERS=false なら何もしない"""
+    asked: list[list[int]] = []
+    monkeypatch.setattr(cog.synthesizer, "preload", lambda ids: asked.append(list(ids)))
+    members = [SimpleNamespace(id=1, bot=False), SimpleNamespace(id=2, bot=True)]
+    cog._preload_voices(cast("list[discord.Member]", members))
+    assert asked == [[3]]
+
+    monkeypatch.setattr(cog, "_config", tts_mod.get_config().__class__(preload_speakers=False))
+    cog._preload_voices(cast("list[discord.Member]", members))
+    assert asked == [[3]]

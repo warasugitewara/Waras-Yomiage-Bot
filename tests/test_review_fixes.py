@@ -291,7 +291,7 @@ async def test_join_reconnects_dead_voice_client(monkeypatch: pytest.MonkeyPatch
     )
     cog = tts_mod.TTS(cast(YomiageBot, bot))
     calls: list[str] = []
-    voice_channel = SimpleNamespace(guild=SimpleNamespace(id=1))
+    voice_channel = SimpleNamespace(guild=SimpleNamespace(id=1), members=[])
 
     async def disconnect(*, force: bool = False) -> None:
         calls.append(f"disconnect(force={force})")

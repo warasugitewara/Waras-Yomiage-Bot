@@ -38,6 +38,8 @@ class Config:
     custom_url_labels: str = ""
     # 使用を許可するスピーカーID（None は制限なし）
     allowed_speakers: frozenset[int] | None = None
+    # VC に入った人の声のモデルを ENGINE に先読みさせる（GPU のメモリが足りないときは false に）
+    preload_speakers: bool = True
 
     def is_speaker_allowed(self, speaker_id: int) -> bool:
         return self.allowed_speakers is None or speaker_id in self.allowed_speakers
@@ -143,6 +145,7 @@ def load_config(env: Mapping[str, str] | None = None) -> Config:
         uptime_kuma_push_url=_get(env, "UPTIME_KUMA_PUSH_URL"),
         custom_url_labels=_get(env, "CUSTOM_URL_LABELS") or "",
         allowed_speakers=allowed_speakers,
+        preload_speakers=_bool(env, "PRELOAD_SPEAKERS") if _get(env, "PRELOAD_SPEAKERS") else True,
     )
 
 
