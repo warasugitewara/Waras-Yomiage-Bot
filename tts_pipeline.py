@@ -243,6 +243,8 @@ class SpeechSynthesizer:
         self._opus_available = True
         # speaker_id → 次に先読みを頼んでよい時刻（time.monotonic()）
         self._preload_after: dict[int, float] = {}
+        # 先読みは呼び出しをまたいで1件ずつ（別の人の入室で頼んだ分も、前の読み込みを待ってから）
+        self._preload_lock = asyncio.Lock()
 
         # in-flight dedup: 合成中キーを共有 Task で管理（ギルド横断共有）
         # 同じ (text, speaker_id, speed) が既に合成中なら Task を shield して待つ。
@@ -442,10 +444,11 @@ class SpeechSynthesizer:
         self._spawn(self._preload(initialize, todo), name="voicevox-preload")
 
     async def _preload(self, initialize: Callable[[int], Awaitable[None]], speakers: list[int]) -> None:
-        # ENGINE はモデルの読み込みを1つずつ行うので、こちらも順に頼む
+        # ENGINE はモデルの読み込みを1つずつ行うので、こちらも（別の呼び出しの分も含めて）順に頼む
         for sp in speakers:
             try:
-                await initialize(sp)
+                async with self._preload_lock:
+                    await initialize(sp)
             except VoicevoxError as e:
                 print(f"[TTS] 声の先読みに失敗（speaker={sp}、読み上げ時に読み込まれます）: {e}")
                 continue

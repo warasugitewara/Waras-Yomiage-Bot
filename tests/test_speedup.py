@@ -289,3 +289,30 @@ def test_run_uses_uvloop_when_installed(monkeypatch: pytest.MonkeyPatch) -> None
 def test_run_falls_back_to_asyncio_without_uvloop(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setitem(sys.modules, "uvloop", None)  # import uvloop が ImportError になる
     assert _run_and_capture_loop(monkeypatch).startswith("asyncio")
+
+
+async def test_preloads_from_separate_calls_do_not_overlap() -> None:
+    """入室が続いても、先読みは前の読み込みが終わってから次を頼む"""
+    running = 0
+    peak = 0
+    gate = asyncio.Event()
+
+    class _Slow(_Engine):
+        async def initialize_speaker(self, speaker: int) -> None:
+            nonlocal running, peak
+            running += 1
+            peak = max(peak, running)
+            await gate.wait()
+            running -= 1
+            self.initialized.append(speaker)
+
+    engine = _Slow()
+    synth = SpeechSynthesizer(engine)
+    synth.preload([2])
+    await asyncio.sleep(0)
+    synth.preload([8])  # 2 の読み込み中に別の人が入室
+    await asyncio.sleep(0)
+    gate.set()
+    await _drain(synth)
+    assert peak == 1
+    assert engine.initialized == [2, 8]
