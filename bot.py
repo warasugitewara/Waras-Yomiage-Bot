@@ -251,5 +251,21 @@ async def main():
         raise
 
 
+def run() -> None:
+    """main() を動かす。uvloop があれば使い、無い環境（Windows など）は標準の asyncio で動かす。
+
+    uvloop は libuv を使った asyncio のイベントループで、Discord との通信・VOICEVOX への HTTP など
+    Bot の待ち処理の受け渡しが標準より速い。使えるかどうかで Bot の動きは変わらない。
+    """
+    try:
+        import uvloop
+    except ImportError:
+        print("[BOOT] イベントループ: asyncio（uvloop は使いません）")
+        asyncio.run(main())
+        return
+    print(f"[BOOT] イベントループ: uvloop {uvloop.__version__}")
+    uvloop.run(main())
+
+
 if __name__ == "__main__":
-    asyncio.run(main())
+    run()

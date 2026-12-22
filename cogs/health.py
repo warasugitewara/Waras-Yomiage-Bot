@@ -64,6 +64,21 @@ async def _probe_voicevox(bot: commands.Bot) -> str | None:
     return f"✅ `v{version}` / `{elapsed_ms:.0f} ms`"
 
 
+def _cache_status(bot: commands.Bot) -> str | None:
+    """読み上げキャッシュの使われ方（起動からの累計）。TTS Cog が無ければ None"""
+    synth = getattr(bot.get_cog("TTS"), "synthesizer", None)
+    if synth is None:
+        return None
+    st = synth.stats
+    reused = st.hits + st.shared
+    rate = f"{reused / st.requests:.0%}" if st.requests else "-"
+    return (
+        f"**合成せず再生** `{reused}/{st.requests}`（{rate}）\n"
+        f"**保存** `{len(synth.cache)}件` / `{_fmt_bytes(synth.cache_bytes)}`\n"
+        f"**声の先読み** `{len(st.preloaded)}`"
+    )
+
+
 class Health(commands.Cog):
     def __init__(self, bot: commands.Bot):
         self.bot = bot
@@ -144,6 +159,9 @@ class Health(commands.Cog):
                 value=voicevox_status,
                 inline=True,
             )
+        cache_status = _cache_status(self.bot)
+        if cache_status is not None:
+            embed.add_field(name="🗣️ 読み上げキャッシュ", value=cache_status, inline=True)
         embed.set_footer(text=f"計測時間: {elapsed_ms:.0f} ms")
 
         await ctx.send(embed=embed, ephemeral=True)

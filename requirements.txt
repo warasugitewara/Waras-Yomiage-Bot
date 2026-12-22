@@ -46,5 +46,7 @@ typing-extensions==4.16.0 ; python_full_version < '3.13'
     # via
     #   aiohttp
     #   aiosignal
+uvloop==0.24.0 ; sys_platform != 'win32'
+    # via waras-yomiage-bot
 yarl==1.25.1
     # via aiohttp

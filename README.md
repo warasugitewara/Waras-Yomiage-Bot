@@ -238,11 +238,16 @@ MAX_TEXT_LENGTH=100                  # 最大読み上げ文字数
 # CUSTOM_URL_LABELS=example.com=例のURL  # 独自ドメインの URL の読み上げ方（カンマ区切りで複数可）（任意）
 # ALLOWED_SPEAKERS=3,46,89            # 使用を許可するスピーカーID（カンマ区切り。未設定なら全員）（任意）
 # VOICEVOX_FALLBACK_URL=http://localhost:50022  # 予備の VOICEVOX ENGINE（CPU 版など）の URL（任意）
+# PRELOAD_SPEAKERS=false              # VC に入った人の声を先読みしない（デフォルト: 先読みする）（任意）
 ```
 
 > ℹ️ 設定値は起動時にまとめて検証します。
 
-> ℹ️ **合成に失敗したとき:** 読み上げは「`VOICEVOX_URL` で指定の声 → `VOICEVOX_FALLBACK_URL` で指定の声 → `VOICEVOX_URL` で `DEFAULT_SPEAKER` の声」の順に試します。GPU の VRAM 不足などで ENGINE が 5xx を返した声は、10 分間 `VOICEVOX_FALLBACK_URL` へ直接送ります。`VOICEVOX_FALLBACK_URL` が未設定なら 2 番目を飛ばします。ENGINE の 5xx は再試行しません（接続エラーとタイムアウトは従来どおり再試行します）。範囲外の値（例: `DEFAULT_SPEED=3`）や形式の誤り（例: `OWNER_IDS` に数字以外）があると、原因の変数名を表示して起動を中止します。
+> ℹ️ **合成に失敗したとき:** 読み上げは「`VOICEVOX_URL` で指定の声 → `VOICEVOX_FALLBACK_URL` で指定の声 → `VOICEVOX_URL` で `DEFAULT_SPEAKER` の声」の順に試します。GPU の VRAM 不足などで ENGINE が 5xx を返した声は、10 分間 `VOICEVOX_FALLBACK_URL` へ直接送ります。`VOICEVOX_FALLBACK_URL` が未設定なら 2 番目を飛ばします。ENGINE の 5xx は再試行しません（接続エラーとタイムアウトは従来どおり再試行します）。
+
+> ℹ️ **読み上げを速くする仕組み:** 一度読んだ文は声・速度ごとに覚えておき、次からは合成せずに再生します（最大1000件・64MB。覚えた音声は裏で Opus に圧縮するので、音は同じまま多く覚えられます）。VOICEVOX は声ごとに最初の合成でモデルを読み込むため、Bot が VC に入ったときと人が VC に入ったときに、その人の声を先に読み込ませます（CPU 版 ENGINE の実測で最初の1件が約 0.8 秒速くなります）。GPU のメモリが足りない場合は `PRELOAD_SPEAKERS=false` で止められます。Linux・macOS では、標準より速いイベントループの uvloop を使います（Windows は uvloop が無いので標準のまま）。
+
+> ℹ️ 範囲外の値（例: `DEFAULT_SPEED=3`）や形式の誤り（例: `OWNER_IDS` に数字以外）があると、原因の変数名を表示して起動を中止します。
 
 <details>
 <summary>主要なスピーカーID例（クリックで展開）</summary>
@@ -649,7 +654,7 @@ unit ファイルの定義は、[Proxmox LXC 環境構築](#proxmox-setup) の�
 | 読み替え辞書 | `data/dict.json` | サーバーID → 単語・読み | `/dict remove` |
 | 自動参加・除外ユーザー・名前読み上げ | `data/guild_settings.json` | サーバーID → VC・チャンネルID、除外ユーザーID、名前読み上げの ON/OFF | `/autojoin remove`・`/ignore remove`・`/ignore me`・`/readname false` |
 
-- **メッセージ本文はディスクに保存しません。** 合成済み音声はメモリ上に一時キャッシュされ（最大100件・64MB）、Bot の再起動で消去されます。
+- **メッセージ本文はディスクに保存しません。** 合成済み音声はメモリ上に一時キャッシュされ（最大1000件・64MB）、Bot の再起動で消去されます。
 - **保持期間:** サーバーごとのデータ（`channels.json`・`dict.json`・`guild_settings.json`）は、Bot がそのサーバーから退出・キックされた時点で削除されます。ボイス設定（`users.json`）は全サーバー共通のため、本人が `/myvoice reset` するまで保持されます。
 - `ERROR_WEBHOOK_URL` を設定した場合、エラー通知にサーバー名・ユーザー名・コマンド名・サーバーID・チャンネルID・エラーのトレースバックが含まれ、指定した Webhook に送信されます。
 - 各 `data/*.json` には直近3世代のバックアップ（`.bak1`〜`.bak3`）が作成されます。削除後も、バックアップは次の保存で順に上書きされるまで残ります。
